@@ -1,11 +1,12 @@
 import { ChangeDetectionStrategy, Component, computed, DestroyRef, inject, OnInit, signal } from '@angular/core';
-import { DatePipe, SlicePipe } from '@angular/common';
+import { DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { Subscription } from 'rxjs';
 import { BrainApi } from './brain-api';
 import { OperationsHealth } from './operations-health';
 import { Settings } from './settings';
 import { arrangeGraph } from './graph-layout';
+import { arrangeHubOverview } from './hub-layout';
 import { createNodeColors } from './node-colors';
 import { DateField, Detail, Graph, Link, SearchResult, UpdateRange } from './models';
 
@@ -23,7 +24,7 @@ function savedTheme(): ThemePreference {
 
 @Component({
   selector: 'app-root',
-  imports: [DatePipe, SlicePipe, FormsModule, OperationsHealth, Settings],
+  imports: [DatePipe, FormsModule, OperationsHealth, Settings],
   templateUrl: './app.html',
   styleUrl: './app.css',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -60,6 +61,7 @@ export class App implements OnInit {
   readonly searchLoading = signal(false);
   readonly type = signal('All pages');
   readonly scale = signal(1);
+  readonly graphView = signal<'hubs' | 'exact'>('hubs');
   readonly availableTypes = signal<string[]>([]);
   readonly healthVersion = signal(0);
   private searchRequest?: Subscription;
@@ -83,7 +85,15 @@ export class App implements OnInit {
     const visible = new Set(pages.map(p => p.slug));
     return { pages, links: links.filter(l => visible.has(l.from) && visible.has(l.to)) };
   });
+  readonly overview = computed(() => {
+    if (this.graphView() !== 'hubs') return null;
+    const { pages, links } = this.shown();
+    const knownLinks = this.graph().links;
+    return arrangeHubOverview(pages, knownLinks.length ? knownLinks : links, links, this.selected());
+  });
   readonly layout = computed(() => {
+    const overview = this.overview();
+    if (overview) return overview;
     const { pages, links } = this.shown();
     const knownLinks = this.graph().links;
     return arrangeGraph(pages, knownLinks.length ? knownLinks : links, links);
@@ -275,6 +285,11 @@ export class App implements OnInit {
   }
   toggleLinkedPages() { this.linksOnly.update(value => !value); }
   toggleAllLinks() { this.showAllLinks.update(value => !value); }
+  setGraphView(view: 'hubs' | 'exact') {
+    if (this.graphView() === view) return;
+    this.graphView.set(view);
+    this.scale.set(1);
+  }
   zoom(direction: 1 | -1) {
     this.scale.update(scale => {
       // Relative steps stay usable below the old floor and reverse without rounding.

@@ -7,6 +7,7 @@ export interface GraphNode extends SimulationNodeDatum {
   x: number;
   y: number;
   diameter: number;
+  degree?: number;
 }
 export interface GraphEdge { from: GraphNode; to: GraphNode; type: string }
 

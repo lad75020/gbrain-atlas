@@ -30,7 +30,7 @@ Open **http://127.0.0.1:4318/**. The backend binds only to `127.0.0.1`; do not e
 ## Explore
 
 - The graph displays each batch of up to 100 pages as it arrives. Type filters query GBrain across the full source.
-- Relationships load in the background. Pages with more links appear larger and closer to the center, even when the lines are hidden. **Show all links** reveals the connections as they arrive; **Linked pages** hides unconnected pages after loading. Click or keyboard-activate a node to see its details and connections.
+- Relationships load in the background. **Hub overview** shows a limited set of pages per band. Hover a ring for its link-count range or a dot for its exact count of distinct neighbors. **Exact rings** shows every page in the current filter and groups connected pages by exact link count. Link lines are optional in both views; **Linked pages** hides unconnected pages after loading. Click or keyboard-activate a node to inspect it.
 - Filter by page type, search GBrain's indexed memory, and zoom/reset the graph.
 - Under **Date range (UTC)**, choose **Update date** or **Created date**. Both bounds are inclusive and either can be left blank. Switching fields keeps the dates and refreshes the graph. The inspector shows both timestamps.
 - **GBrain health** in the sidebar refreshes every minute independently of the graph. Hover, focus, or tap an indicator for the reported counts and status. Unknown means Atlas could not verify the check with the current MCP response and permissions.
