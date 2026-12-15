@@ -68,10 +68,10 @@ export const atomBacklogChecks = { only: ['extract_atoms_backlog'] };
 export function createAtomBacklog(call, { now = Date.now, deadlineMs = atomBacklogDeadlineMs } = {}) {
   let pending;
   let cached;
-  return () => {
+  return ({ fresh = false } = {}) => {
     if (pending) return pending;
     const started = now();
-    if (cached && started - cached.started < 5000) return Promise.resolve(cached.backlog);
+    if (!fresh && cached && started - cached.started < 5000) return Promise.resolve(cached.backlog);
     const signal = AbortSignal.timeout(deadlineMs);
     pending = withDeadline(() => call('run_doctor', atomBacklogChecks, { signal }), signal).then(report => {
       const row = doctorCheck(report, 'extract_atoms_backlog');

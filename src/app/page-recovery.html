@@ -1,0 +1,37 @@
+<dialog #panel aria-labelledby="page-recovery-title">
+  <h2 id="page-recovery-title">{{ mode() === 'trash' ? 'Trash' : 'Version History' }}</h2>
+  @if (error()) { <p role="alert">{{ error() }}</p> }
+  @if (busy()) { <p role="status">Working…</p> }
+  @if (mode() === 'trash') {
+    <p>Soft-deleted pages. GBrain may purge them after the recovery window; Atlas does not permanently delete pages.</p>
+    @if (trash().length) {
+      <ul>
+        @for (item of trash(); track key(item)) {
+          <li><strong>{{ item.title }}</strong><small>{{ item.sourceId }} / {{ item.slug }}</small>
+            <small>Deleted {{ item.deletedAt | date:'MMM d, y, HH:mm':'UTC' }} UTC</small>
+            <button type="button" [disabled]="busy() || !canRestore()" (click)="restore(item)">Restore</button>
+          </li>
+        }
+      </ul>
+    } @else if (!busy() && !error()) {
+      <p>{{ nextOffset() === null ? 'No deleted pages found.' : 'No deleted pages found on the pages checked so far.' }}</p>
+    }
+    @if (nextOffset(); as offset) {
+      <button type="button" [disabled]="busy()" (click)="loadTrash(offset)">Scan next batch</button>
+    }
+    <button type="button" [disabled]="busy()" (click)="loadTrash(0)">Reload Trash</button>
+  } @else {
+    <p>{{ title() }}</p>
+    @if (history(); as result) {
+      @if (result.partial) { <p>Showing only the matching snapshots in the latest batch.</p> }
+      <ul>
+        @for (version of result.versions; track $index) {
+          <li><strong>{{ version.title }}</strong><small>{{ version.at | date:'MMM d, y, HH:mm:ss':'UTC' }} UTC</small>
+            @if (version.reason) { <small>{{ version.reason }}</small> }
+          </li>
+        } @empty { <li>No saved snapshots returned for this page.</li> }
+      </ul>
+    }
+  }
+  <button type="button" autofocus (click)="panel.close()">Close</button>
+</dialog>

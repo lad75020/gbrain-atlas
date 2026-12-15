@@ -1,7 +1,7 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable, timeout } from 'rxjs';
-import { Detail, Graph, Link, SearchResult, UpdateRange } from './models';
+import { Detail, Graph, Link, MalformedReport, PageHistory, PageTarget, SearchResult, TrashItem, TrashPage, UpdateRange } from './models';
 import type { AtomDrainStatus, AutoAtomDrainStatus, OperationsHealthReport, StalePageRepairStatus } from './operations-health';
 
 export type AtlasTransport = 'http' | 'stdio';
@@ -49,9 +49,11 @@ export class BrainApi {
     // The server can read the last tracked job before probing the live queue.
     return this.http.get<AtomDrainStatus>('/api/operations/atom-drain', { timeout: 11000 });
   }
-  atomBacklog() {
+  atomBacklog(fresh = false) {
     // Allow the server's bounded Doctor read to complete before the browser times out.
-    return this.http.get<{ backlog: number | null }>('/api/operations/atom-drain/backlog', { timeout: 32_000 });
+    return this.http.get<{ backlog: number | null }>('/api/operations/atom-drain/backlog', {
+      params: fresh ? { fresh: '1' } : {}, timeout: 32_000,
+    });
   }
   setAutoAtomDrain(enabled: boolean) {
     return this.http.post<AutoAtomDrainStatus>('/api/operations/atom-drain/auto', { enabled }, { timeout: 8000 });
@@ -98,7 +100,23 @@ export class BrainApi {
       return () => source.close();
     }).pipe(timeout({ each: 90000 }));
   }
-  detail(slug: string) { return this.http.get<Detail>('/api/page', { params: { slug } }); }
+  malformedPages() { return this.http.get<MalformedReport>('/api/operations/malformed-pages', { timeout: 18000 }); }
+  trash(offset: number) { return this.http.get<TrashPage>('/api/trash', { params: { offset }, timeout: 50000 }); }
+  restoreTrash({ slug, sourceId, deletedAt }: TrashItem) {
+    return this.http.post<void>('/api/trash/restore', { slug, sourceId, deletedAt }, { timeout: 150000 });
+  }
+  pageHistory(target: PageTarget) {
+    return this.http.get<PageHistory>('/api/page/history', { params: { ...target }, timeout: 95000 });
+  }
+  detail(slug: string, sourceId?: string) {
+    return this.http.get<Detail>('/api/page', { params: sourceId === undefined ? { slug } : { slug, sourceId } });
+  }
+  pageMarkdown(target: PageTarget, revision: string) {
+    return this.http.get<{ content: string }>('/api/page/markdown', { params: { ...target, revision }, timeout: 45000 });
+  }
+  savePageMarkdown(target: PageTarget, revision: string, content: string) {
+    return this.http.put<void>('/api/page/markdown', { ...target, revision, content }, { timeout: 120000 });
+  }
   deletePage(slug: string, sourceId: string, revision: string) {
     return this.http.delete<void>('/api/page', { body: { slug, sourceId, revision }, timeout: 120000 });
   }

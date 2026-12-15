@@ -1,9 +1,11 @@
 import { DatePipe, KeyValuePipe } from '@angular/common';
 import { HttpErrorResponse } from '@angular/common/http';
-import { ChangeDetectionStrategy, Component, computed, DestroyRef, ElementRef, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, DestroyRef, ElementRef, inject, input, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { catchError, exhaustMap, of, startWith, Subject, switchMap, timer } from 'rxjs';
 import { BrainApi } from './brain-api';
+import type { MalformedReport } from './models';
+import { reviewedExtractionChecks } from './reviewed-extraction';
 
 const presentation = {
   danger: { glyph: '!', label: 'Attention' },
@@ -97,9 +99,15 @@ export class OperationsHealth {
   private readonly api = inject(BrainApi);
   private readonly destroyRef = inject(DestroyRef);
   private readonly report = signal<OperationsHealthReport | null>(null);
+  readonly malformedReview = input<MalformedReport | 'unavailable' | null>(null);
+  private readonly extractionChecks = computed(() => reviewedExtractionChecks(
+    this.report()?.pages.extractionFailures, this.malformedReview()));
   private readonly pending = signal(true);
   private readonly refreshHealth = new Subject<void>();
   private readonly refreshDrain = new Subject<void>();
+  private readonly refreshBacklog = new Subject<void>();
+  readonly checkingBacklog = signal(false);
+  readonly backlogReviewMessage = signal('');
   readonly atomBacklog = signal<{ backlog: number | null } | null>(null);
   private readonly drain = signal<AtomDrainStatus | null>(null);
 
@@ -134,10 +142,11 @@ export class OperationsHealth {
   private readonly refreshingAfterRepair = signal(false);
   private readonly repairChecks = computed(() => {
     const pages = this.report()?.pages;
-    return pages ? [pages.stale, pages.flagged, pages.extractionFailures] : [];
+    return [...(pages ? [pages.stale, pages.flagged] : []), ...this.extractionChecks()];
   });
   private readonly hasRepairWarnings = computed(() => this.repairChecks().some(check =>
-    typeof check.count === 'number' && Number.isSafeInteger(check.count) && check.count > 0));
+    [check.count, check.counts?.['malformed']].some(count =>
+      typeof count === 'number' && Number.isSafeInteger(count) && count > 0)));
   readonly repairBusy = computed(() => this.repairRequest() !== 'idle' ||
     ['preflight', 'running', 'verifying'].includes(this.repair()?.phase ?? ''));
   readonly repairDisabled = computed(() => {
@@ -192,6 +201,7 @@ export class OperationsHealth {
   readonly statuses = presentation;
   readonly groups = computed(() => {
     const report = this.report();
+    const extraction = this.extractionChecks();
     const liveCount = this.atomBacklog()?.backlog;
     const backlog: HealthCheck | undefined = liveCount == null ? report?.drain.backlog : {
       state: liveCount === 0 ? 'healthy' : 'active',
@@ -204,7 +214,9 @@ export class OperationsHealth {
       { id: 'queue', name: 'Job queue', checks: report && [report.queue] },
       { id: 'drain', name: 'Atom drain', checks: report && [report.drain.latest, backlog ?? report.drain.backlog, report.drain.applicability] },
       { id: 'drain-cap', name: 'Drain cap', checks: report && [report.drain.budget] },
-      { id: 'pages', name: 'Pages', checks: report && [report.pages.stale, report.pages.embeddings, report.pages.linkLag, report.pages.flagged, report.pages.extractionFailures] },
+      { id: 'pages', name: 'Pages', checks: report
+        ? [report.pages.stale, report.pages.embeddings, report.pages.linkLag, report.pages.flagged, ...extraction]
+        : extraction.length ? extraction : null },
       { id: 'schema', name: 'Schema', checks: report && [report.schema.checks, report.schema.migrations] },
     ];
     return groups.map(group => {
@@ -233,10 +245,22 @@ export class OperationsHealth {
       this.refreshingAfterRepair.set(false);
     });
 
-    timer(0, 5000).pipe(
-      exhaustMap(() => this.api.atomBacklog().pipe(catchError(() => of({ backlog: null })))),
+    this.refreshBacklog.pipe(
+      startWith(undefined),
+      switchMap(() => timer(0, 5000).pipe(
+        exhaustMap(tick => this.api.atomBacklog(tick === 0 && this.checkingBacklog())
+          .pipe(catchError(() => of({ backlog: null })))),
+      )),
       takeUntilDestroyed(),
-    ).subscribe(result => this.atomBacklog.set(result));
+    ).subscribe(result => {
+      this.atomBacklog.set(result);
+      if (this.checkingBacklog()) {
+        this.checkingBacklog.set(false);
+        this.backlogReviewMessage.set(result.backlog === null ? 'GBrain could not confirm the backlog.' :
+          result.backlog === 0 ? 'GBrain found no items awaiting atom extraction.' :
+            `GBrain found ${result.backlog} ${result.backlog === 1 ? 'item' : 'items'} awaiting atom extraction.`);
+      }
+    });
 
     this.refreshDrain.pipe(
       startWith(undefined),
@@ -276,6 +300,13 @@ export class OperationsHealth {
         this.refreshHealth.next();
       }
     });
+  }
+
+  checkAtomBacklog() {
+    if (this.checkingBacklog()) return;
+    this.checkingBacklog.set(true);
+    this.backlogReviewMessage.set('Checking with GBrain…');
+    this.refreshBacklog.next();
   }
 
   runStalePageRepair() {

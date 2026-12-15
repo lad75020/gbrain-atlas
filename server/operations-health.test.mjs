@@ -47,6 +47,19 @@ test('backlog works with a slow focused Doctor check without requesting the full
   assert.equal(await backlog(), 12);
 });
 
+test('manual backlog review bypasses the poll cache without submitting extraction', async () => {
+  let reads = 0;
+  const backlog = createAtomBacklog(async (tool, args) => {
+    assert.equal(tool, 'run_doctor');
+    assert.deepEqual(args, { only: ['extract_atoms_backlog'] });
+    return { checks: [{ name: 'extract_atoms_backlog', status: 'ok', details: { backlog: ++reads } }] };
+  }, { now: () => day });
+  assert.equal(await backlog(), 1);
+  assert.equal(await backlog(), 1);
+  assert.deepEqual(await Promise.all([backlog({ fresh: true }), backlog({ fresh: true })]), [2, 2]);
+  assert.equal(await backlog(), 2);
+});
+
 test('live backlog shares concurrent reads, refreshes after five seconds, and distinguishes zero from unavailable', async () => {
   let now = day;
   let reads = 0;

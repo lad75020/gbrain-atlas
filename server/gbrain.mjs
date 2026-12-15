@@ -38,7 +38,7 @@ function decode(result, native, name) {
     if (!Array.isArray(rows)) throw new Error('Invalid GBrain search response');
     return rows;
   }
-  if ((name === 'list_pages' || name === 'list_jobs') && blocks?.length === 2 &&
+  if ((name === 'list_pages' || name === 'list_jobs' || name === 'get_versions') && blocks?.length === 2 &&
       result._meta?.gbrain_notices?.length === 1 &&
       result._meta.gbrain_notices[0]?.code === 'listing_truncated' &&
       result._meta.gbrain_notices[0]?.kind === 'info' &&

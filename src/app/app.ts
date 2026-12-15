@@ -5,10 +5,11 @@ import { Subscription } from 'rxjs';
 import { BrainApi } from './brain-api';
 import { OperationsHealth } from './operations-health';
 import { Settings } from './settings';
+import { PageRecovery } from './page-recovery';
 import { arrangeGraph } from './graph-layout';
 import { arrangeHubOverview } from './hub-layout';
 import { createNodeColors } from './node-colors';
-import { DateField, Detail, Graph, Link, SearchResult, UpdateRange } from './models';
+import { DateField, Detail, Graph, Link, MalformedReport, PageTarget, SearchResult, UpdateRange } from './models';
 
 type ThemePreference = 'system' | 'dark' | 'light';
 const THEME_KEY = 'gbrain-atlas-theme';
@@ -24,7 +25,7 @@ function savedTheme(): ThemePreference {
 
 @Component({
   selector: 'app-root',
-  imports: [DatePipe, FormsModule, OperationsHealth, Settings],
+  imports: [DatePipe, FormsModule, OperationsHealth, Settings, PageRecovery],
   templateUrl: './app.html',
   styleUrl: './app.css',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -49,6 +50,15 @@ export class App implements OnInit {
   readonly detailLoading = signal(false);
   readonly deleting = signal(false);
   readonly deleteError = signal('');
+  readonly malformed = signal<MalformedReport | null>(null);
+  readonly malformedReview = signal<MalformedReport | 'unavailable' | null>(null);
+  readonly malformedError = signal(false);
+  readonly reviewing = signal<PageTarget | null>(null);
+  readonly draft = signal<string | null>(null);
+  readonly editBusy = signal(false);
+  readonly editError = signal('');
+  private reportRequest?: Subscription;
+  private editRequest?: Subscription;
   readonly notice = signal('');
   readonly startDate = signal('');
   readonly endDate = signal('');
@@ -109,6 +119,8 @@ export class App implements OnInit {
       this.linkRequest?.unsubscribe();
       this.detailRequest?.unsubscribe();
       this.searchRequest?.unsubscribe();
+      this.reportRequest?.unsubscribe();
+      this.editRequest?.unsubscribe();
     });
   }
 
@@ -226,15 +238,73 @@ export class App implements OnInit {
 
   private clearSelection() {
     this.detailRequest?.unsubscribe();
+    this.resetEditor();
+    this.reviewing.set(null);
     this.selected.set(null); this.detail.set(null); this.detailLoading.set(false);
     this.focused.set(false); this.deleteError.set('');
   }
 
-  select(slug: string) {
+  openMalformed(dialog: HTMLDialogElement) {
+    if (dialog.open) return;
+    this.malformed.set(null); this.malformedError.set(false);
+    dialog.showModal();
+    this.reportRequest?.unsubscribe();
+    this.reportRequest = this.api.malformedPages().subscribe({
+      next: report => { this.malformed.set(report); this.malformedReview.set(report); },
+      error: () => { this.malformedError.set(true); this.malformedReview.set('unavailable'); },
+    });
+  }
+
+  reviewPage(dialog: HTMLDialogElement, target: PageTarget) {
+    if (this.editBusy() || this.deleting()) return;
+    dialog.close();
+    this.select(target.slug, target.sourceId);
+  }
+
+  private resetEditor() {
+    this.editRequest?.unsubscribe();
+    this.editBusy.set(false); this.draft.set(null); this.editError.set('');
+  }
+
+  cancelEdit() { if (!this.editBusy()) this.resetEditor(); }
+
+  beginEdit() {
+    const target = this.reviewing(), item = this.detail();
+    if (!target || !item?.revision || this.detailLoading() || this.editBusy() || this.deleting()) return;
+    this.editBusy.set(true); this.editError.set('');
+    this.editRequest = this.api.pageMarkdown(target, item.revision).subscribe({
+      next: markdown => { this.draft.set(markdown.content); this.editBusy.set(false); },
+      error: () => { this.editError.set('Editable Markdown is unavailable or the page changed. Reopen the page to try again.'); this.editBusy.set(false); },
+    });
+  }
+
+  saveEdit() {
+    const target = this.reviewing(), item = this.detail(), content = this.draft();
+    if (!target || !item?.revision || !content?.trim() || this.editBusy() || this.deleting()) return;
+    this.editBusy.set(true); this.editError.set('');
+    this.editRequest = this.api.savePageMarkdown(target, item.revision, content).subscribe({
+      next: () => {
+        this.editBusy.set(false);
+        if (this.reviewing() !== target) return;
+        this.notice.set('Page saved. The extraction report is historical and was not rerun.');
+        this.select(target.slug, target.sourceId);
+      },
+      error: response => {
+        this.editBusy.set(false);
+        this.editError.set(response.status === 409 ? 'Page changed or became unavailable. Copy your draft before reopening.' :
+          'Save could not be confirmed. Copy your draft and reopen the page before retrying.');
+      },
+    });
+  }
+
+  select(slug: string, sourceId?: string) {
+    if (this.editBusy() || this.deleting()) return;
     this.detailRequest?.unsubscribe();
+    this.resetEditor();
+    this.reviewing.set(sourceId === undefined ? null : { slug, sourceId });
     this.deleteError.set('');
     this.selected.set(slug); this.detailLoading.set(true);
-    this.detailRequest = this.api.detail(slug).subscribe({
+    this.detailRequest = this.api.detail(slug, sourceId).subscribe({
       next: detail => {
         this.detail.set(detail); this.detailLoading.set(false);
       },
@@ -242,11 +312,17 @@ export class App implements OnInit {
     });
   }
 
+  pageRestored() {
+    this.notice.set('Page restored to GBrain.');
+    this.load();
+    if (this.query().trim()) this.search();
+  }
+
   deleteSelected() {
     const item = this.detail();
-    if (!item?.revision || this.detailLoading() || this.deleting() || this.selected() !== item.page.slug) return;
+    if (!item?.revision || this.detailLoading() || this.deleting() || this.editBusy() || this.draft() !== null || this.selected() !== item.page.slug) return;
     const { slug, title, sourceId } = item.page;
-    if (!window.confirm(`Delete “${title}” from GBrain?\n\nThis removes the page from the graph and search.`)) return;
+    if (!window.confirm(`Delete “${title}” from GBrain (source: ${sourceId})?\n\nThis removes the page from graph and search. GBrain allows recovery for 72 hours; this is not an immediate permanent purge.`)) return;
     this.deleting.set(true); this.deleteError.set(''); this.notice.set('');
     this.api.deletePage(slug, sourceId, item.revision).subscribe({
       next: () => {

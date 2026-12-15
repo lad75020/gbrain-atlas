@@ -224,8 +224,9 @@ process.exitCode = ${repair.exitCode ?? 0};
   }
 }
 
-if (process.argv.includes('--serve-fixture') || process.argv.includes('--serve-ring-fixture')) {
+if (process.argv.some(arg => ['--serve-fixture', '--serve-ring-fixture', '--serve-malformed-fixture'].includes(arg))) {
   const ringFixture = process.argv.includes('--serve-ring-fixture');
+  const malformedFixture = process.argv.includes('--serve-malformed-fixture');
   const extraPages = ['concept', 'meeting', 'person', 'project', 'company', 'custom-research-brief']
     .map(type => ({ ...sample, slug: `fixture/${type}`, title: `Fixture ${type}`, type }));
   let backlog = 100;
@@ -234,7 +235,39 @@ if (process.argv.includes('--serve-fixture') || process.argv.includes('--serve-r
       ...sample, slug: `ring-${i}`, title: `Ring ${i}`, type: i % 2 ? 'person' : 'project',
     })));
   }
-  const fixture = await startFixture({ drain: { activeMs: 14_000 }, repair: { delayMs: 5000 }, extraPages, operations: {
+  let reviewPage = { ...sample, id: 700, compiled_truth: 'Original text', content: '---\ntitle: Disposable fixture\n---\nOriginal text\n' };
+  const fixture = await startFixture({ drain: { activeMs: 14_000, jobs: malformedFixture ? [{
+    id: 401, name: 'extract-atoms-drain', status: 'completed', created_at: '2026-12-14T23:20:00Z', data: { sourceId: 'brain' },
+    result: { phase: 'extract_atoms', failure_count: 2, omitted_failure_count: 0, failures: [
+      { source: sample.slug, reason: 'malformed model output: fixture' },
+      { source: '/private/transcript.jsonl', reason: 'malformed model output: fixture' },
+    ] },
+  }] : [] }, repair: { delayMs: 5000 }, extraPages, operations: {
+    ...(malformedFixture ? {
+      gbrain_list_pages: args => [reviewPage, later, ...extraPages]
+        .filter(page => !page.deleted_at || args.include_deleted).slice(args.offset ?? 0, (args.offset ?? 0) + (args.limit ?? 100)),
+      gbrain_get_versions: () => [{ page_id: 700, snapshot_at: sample.updated_at, title: 'Earlier fixture title' }],
+      gbrain_restore_page: args => {
+        if (args.slug !== sample.slug || args.source_id !== sample.source_id || args.expected_revision !== reviewPage.revision || !reviewPage.deleted_at) return { error: 'wrong tombstone' };
+        reviewPage = { ...reviewPage, revision: 'r-restored', deleted_at: null };
+        return { status: 'restored' };
+      },
+      gbrain_get_page: args => {
+        if (args.slug === sample.slug && (reviewPage && !reviewPage.deleted_at || args.include_deleted)) return reviewPage;
+        return { error: 'page_not_found' };
+      },
+      gbrain_edit_page: args => {
+        const [edit] = args.edits;
+        const content = reviewPage.content.replace(edit.old_text, edit.new_text);
+        reviewPage = { ...reviewPage, revision: 'r2', content, compiled_truth: content.split('---\n').at(-1).trim() };
+        return { state: 'committed', outcome: { revision: reviewPage.revision } };
+      },
+      gbrain_delete_page: args => {
+        if (args.purge !== false || args.expected_revision !== reviewPage.revision) return { error: 'unexpected_delete_arguments' };
+        reviewPage = { ...reviewPage, deleted_at: '2026-12-15T00:00:00Z' };
+        return { state: 'committed' };
+      },
+    } : {}),
     ...(ringFixture ? { gbrain_get_links: args => {
       const match = /^ring-(\d+)$/.exec(args.slug);
       if (!match || Number(match[1]) % 2) return [];
@@ -813,6 +846,84 @@ if (process.argv.includes('--serve-fixture') || process.argv.includes('--serve-r
     assert.deepEqual(events.map(([name]) => name), ['pages', 'pages', 'pages', 'pages-done', 'batch', 'batch', 'batch', 'done']);
     assert.deepEqual(calls.filter(c => c.name === 'gbrain_list_pages').map(c => c.arguments.offset), [0, 100, 200]);
     assert.equal(calls.filter(c => c.name === 'gbrain_get_links').length, 207);
+  });
+
+  test('Trash restores the exact tombstone and history filters snapshots from other sources', async (t) => {
+    const slug = 'notes/recovery-fixture', sourceId = 'brain', deletedAt = '2026-12-15T20:00:00.000Z';
+    const target = { slug, source_id: sourceId, id: 700, title: 'Recovery fixture' };
+    let page = { ...target, revision: 'r1', deleted_at: deletedAt };
+    const { base, calls, stop } = await startFixture({ operations: {
+      gbrain_list_pages: () => [page, { ...target, id: 701, source_id: 'other' }],
+      gbrain_get_page: args => args.source_id === sourceId && (args.include_deleted || !page.deleted_at) ? page : { error: 'page_not_found' },
+      gbrain_restore_page: args => {
+        assert.equal(args.slug, slug);
+        assert.equal(args.source_id, sourceId);
+        assert.equal(args.expected_revision, 'r1');
+        assert.equal(args.detach, undefined);
+        page = { ...target, revision: 'r2' };
+        return { status: 'restored' };
+      },
+      gbrain_get_versions: () => [
+        { page_id: 701, snapshot_at: deletedAt, title: 'Other source' },
+        { page_id: 700, snapshot_at: deletedAt, title: 'Earlier title', replaced_because: 'Edited' },
+      ],
+    } });
+    t.after(stop);
+    const getTrash = async () => (await fetch(`${base}/api/trash`)).json();
+    const restore = (origin, at) => fetch(`${base}/api/trash/restore`, { method: 'POST', headers: {
+      Origin: origin, 'Content-Type': 'application/json',
+    }, body: JSON.stringify({ slug, sourceId, deletedAt: at }) });
+    assert.deepEqual((await getTrash()).items, [{ slug, sourceId, title: target.title, deletedAt }]);
+    assert.equal((await restore('https://elsewhere.example', deletedAt)).status, 403);
+    assert.equal((await restore(base, '2026-12-15T19:00:00Z')).status, 409);
+    assert.equal(calls.filter(call => call.name === 'gbrain_restore_page').length, 0);
+    const restored = await restore(base, deletedAt);
+    assert.equal(restored.status, 204, await restored.text());
+    assert.deepEqual((await getTrash()).items, []);
+    const response = await fetch(`${base}/api/page/history?${new URLSearchParams({ slug, sourceId })}`);
+    assert.deepEqual(await response.json(), { partial: true, versions: [{ at: deletedAt, title: 'Earlier title', reason: 'Edited' }] });
+  });
+
+  test('malformed report resolves exact pages and manual edits require origin and revision', async (t) => {
+    let revision = 'rev-1';
+    let content = '---\ntitle: Review fixture\n---\nOriginal text\n';
+    const slug = 'notes/review-fixture', sourceId = 'brain';
+    const { base, calls, stop } = await startFixture({ operations: {
+      gbrain_list_jobs: [{ id: 401, name: 'extract-atoms-drain', status: 'completed', created_at: '2026-12-14T23:20:00Z', data: { sourceId }, result: {
+        phase: 'extract_atoms', failure_count: 3, omitted_failure_count: 0, failures: [
+          { source: slug, reason: 'malformed model output: private provider text' },
+          { source: '/private/transcript.jsonl', reason: 'malformed model output: private' },
+          { source: 'notes/other-source', reason: 'The accepted atom extraction produced malformed output.' },
+        ],
+      } }],
+      gbrain_get_page: args => ({ slug: args.slug, source_id: args.slug === slug ? sourceId : 'other', title: 'Review fixture', revision, content }),
+      gbrain_edit_page: args => {
+        assert.equal(args.source_id, sourceId);
+        assert.equal(args.expected_revision, revision);
+        assert.equal(args.refuse_lowering, true);
+        const [edit] = args.edits;
+        content = content.replace(edit.old_text, edit.new_text);
+        revision = 'rev-2';
+        return { state: 'committed', outcome: { revision } };
+      },
+    } });
+    t.after(stop);
+    const report = await (await fetch(`${base}/api/operations/malformed-pages`)).json();
+    assert.equal(report.incomplete, false);
+    assert.deepEqual(report.items.map(item => item.target), [{ slug, sourceId }, null, null]);
+    assert.doesNotMatch(JSON.stringify(report), /private/);
+    const endpoint = `${base}/api/page/markdown`;
+    const query = new URLSearchParams({ slug, sourceId, revision });
+    assert.deepEqual(await (await fetch(`${endpoint}?${query}`)).json(), { content });
+    const changed = content.replace('Original', 'Revised');
+    const save = (origin, rev) => fetch(endpoint, { method: 'PUT', headers: { Origin: origin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ slug, sourceId, revision: rev, content: changed }) });
+    assert.equal((await save('https://elsewhere.example', revision)).status, 403);
+    assert.equal((await save(base, 'stale')).status, 409);
+    assert.equal(calls.filter(call => call.name === 'gbrain_edit_page').length, 0);
+    const response = await save(base, revision);
+    assert.equal(response.status, 204, await response.text());
+    assert.equal(content, changed);
   });
 
   test('filtered graph and stream match, and deletion verifies the exact fixture tombstone', { timeout: 12000 }, async (t) => {

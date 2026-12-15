@@ -136,16 +136,19 @@ function applicability(engine, backlog, noCheckout, cap) {
   return unknown('The routine pack omits atom extraction. Scheduler enablement is unverified.');
 }
 
+export const isMalformed = failure => typeof failure?.reason === 'string' &&
+  (failure.reason.startsWith('malformed model output:') || failure.reason === 'The accepted atom extraction produced malformed output.');
+
+export const latestExtractionReport = jobs => jobs?.find(({ job }) => complete(job.result) &&
+  job.result.phase === 'extract_atoms' && count(job.result.failure_count));
+
 export function extractionFailures(jobs) {
   if (jobs?.length === 0) return check('inactive', 'No drain submissions returned.');
-  const latest = jobs?.find(({ job }) => complete(job.result) && job.result.phase === 'extract_atoms' &&
-    count(job.result.failure_count));
+  const latest = latestExtractionReport(jobs);
   if (!latest) return unknown('No retained drain result reports item-level extraction failures.');
   const { job: { result }, time } = latest;
   const facts = { count: result.failure_count, at: new Date(time).toISOString() };
-  const malformed = Array.isArray(result.failures) ? result.failures.filter(failure =>
-    typeof failure?.reason === 'string' && (failure.reason.startsWith('malformed model output:') ||
-      failure.reason === 'The accepted atom extraction produced malformed output.')).length : 0;
+  const malformed = Array.isArray(result.failures) ? result.failures.filter(isMalformed).length : 0;
   if (malformed > 0 && malformed <= result.failure_count) {
     facts.counts = { malformed };
     facts.malformedLowerBound = result.omitted_failure_count !== 0 || result.failures.length !== result.failure_count;

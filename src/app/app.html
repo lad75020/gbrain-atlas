@@ -4,8 +4,30 @@
     <div class="workspace-label">WORKSPACE</div>
     <button class="nav-item active" (click)="reset()"><span class="nav-icon">◉</span> Knowledge graph <span class="nav-tail">↗</span></button>
     @for (version of [healthVersion()]; track version) {
-      <app-operations-health />
+      <app-operations-health [malformedReview]="malformedReview()" />
     }
+    <button class="outline" type="button" (click)="openMalformed(malformedDialog)">Review malformed items</button>
+    <button class="outline" type="button" (click)="recovery.openTrash()">Trash</button>
+    <app-page-recovery #recovery (restored)="pageRestored()" />
+    <dialog #malformedDialog class="malformed-dialog" aria-labelledby="malformed-heading">
+      <h2 id="malformed-heading">Malformed extraction items</h2>
+      <p>The extractor reported malformed output. That does not necessarily mean the original page is damaged.</p>
+      @if (malformedError()) { <p role="alert">Atlas could not read the latest extraction report.</p> }
+      @else if (malformed(); as report) {
+        @if (report.at) { <p>Report: {{ report.at | date:'MMM d, y, HH:mm':'UTC' }} UTC</p> }
+        @if (report.incomplete) { <p>GBrain did not retain a complete set of item details.</p> }
+        <ul>
+          @for (item of report.items; track $index) {
+            <li>
+              @if (item.target; as target) {
+                <button class="outline" type="button" (click)="reviewPage(malformedDialog, target)">{{ item.title }} <small>{{ target.sourceId }} / {{ target.slug }}</small></button>
+              } @else { {{ item.title }} · no exact accessible page could be verified. }
+            </li>
+          } @empty { <li>No retained malformed items to display.</li> }
+        </ul>
+      } @else { <p role="status">Loading extraction report…</p> }
+      <button class="outline" type="button" autofocus (click)="malformedDialog.close()">Close</button>
+    </dialog>
     <div class="sidebar-separator"></div>
     <div class="workspace-label">EXPLORE BY TYPE</div>
     <nav aria-label="Page types">
@@ -110,19 +132,38 @@
   <aside class="inspector" aria-label="Page details">
     <div class="inspector-top"><span>INSPECTOR</span>
       @if (detail()?.revision && selected() === detail()?.page?.slug && !detailLoading()) {
-        <button type="button" class="delete-page" aria-label="Delete page" title="Delete page" (click)="deleteSelected()" [disabled]="deleting()">
+        <div class="page-actions">
+        @if (reviewing()) {
+          <button type="button" class="outline" aria-label="Edit page" title="Edit page" (click)="beginEdit()" [disabled]="editBusy() || deleting() || draft() !== null">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m4 16-.5 4.5L8 20 20 8l-4-4L4 16Zm10-10 4 4" /></svg>
+          </button>
+        }
+        <button type="button" class="delete-page" aria-label="Delete page" title="Delete page (recoverable for 72 hours)" (click)="deleteSelected()" [disabled]="deleting() || editBusy() || draft() !== null">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5" /></svg>
         </button>
+        </div>
       } @else { <span class="inspector-symbol">✧</span> }
     </div>
     @if (deleting()) { <div class="inspector-status graph-status" role="status"><span class="spinner" aria-hidden="true"></span> Deleting page…</div> }
     @if (deleteError()) { <div class="inspector-status alert" role="alert">{{ deleteError() }}</div> }
+    @if (editError()) { <div class="inspector-status alert" role="alert">{{ editError() }}</div> }
+    @if (editBusy()) { <div class="inspector-status" role="status">{{ draft() === null ? 'Opening Markdown…' : 'Saving page…' }}</div> }
     @if (detailLoading()) { <div class="empty-inspector" role="status"><span class="spinner" aria-hidden="true"></span> Loading page…</div> }
     @else if (detail(); as item) {
       <div class="inspector-content"><div class="page-type"><span class="type-dot" [style.background]="typeColor(item.page.type)"></span>{{ item.page.type }}</div><h2>{{ item.page.title }}</h2><div class="slug">{{ item.page.slug }}</div>
         <div class="meta"><div><span>Source</span><strong>{{ item.page.sourceId }}</strong></div><div><span>Created (UTC)</span><strong>{{ item.page.createdAt ? (item.page.createdAt | date:'mediumDate':'UTC') : 'Unknown' }}</strong></div><div><span>Updated (UTC)</span><strong>{{ item.page.updatedAt ? (item.page.updatedAt | date:'mediumDate':'UTC') : 'Unknown' }}</strong></div></div>
         @if (item.page.tags.length) { <div class="section-heading">TAGS</div><div class="tags">@for (tag of item.page.tags; track tag) { <span>{{ tag }}</span> }</div> }
-        <div class="section-heading">MEMORY</div><div class="memory-text">{{ item.page.content || 'No text content for this page.' }}</div>
+        @if (draft() !== null) {
+          <form class="page-editor" (ngSubmit)="saveEdit()">
+            <label for="page-markdown">Page Markdown</label>
+            <textarea id="page-markdown" name="markdown" rows="12" spellcheck="false" [ngModel]="draft()" (ngModelChange)="draft.set($event)" [readOnly]="editBusy()"></textarea>
+            <button type="submit" class="outline" [disabled]="editBusy() || !draft()?.trim()">Save</button>
+            <button type="button" class="outline" [disabled]="editBusy()" (click)="cancelEdit()">Cancel</button>
+          </form>
+        } @else {
+          <div class="section-heading">MEMORY</div><div class="memory-text">{{ item.page.content || 'No text content for this page.' }}</div>
+        }
+        <button class="outline" type="button" (click)="recovery.openHistory(item.page, item.page.title)">Version History</button>
         <div class="section-heading">CONNECTIONS <span>{{ item.outgoing.length + item.incoming.length }}</span></div>
         <div class="connections">@for (link of item.outgoing.concat(item.incoming); track $index) { <button (click)="select(related(link))"><span class="connection-icon">↗</span><span><strong>{{ related(link).split('/').pop() }}</strong><small>{{ link.type }} · {{ related(link) }}</small></span></button> } @empty { <p>No links for this page yet.</p> }</div>
       </div>

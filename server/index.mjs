@@ -10,6 +10,8 @@ import { createDrainInterlock } from './drain-health.mjs';
 import { createStalePageRepair } from './stale-page-repair.mjs';
 import { atlasPerformance } from './performance.mjs';
 import { createLinkExtraction } from './link-extraction.mjs';
+import { editableMarkdown, exactPage, malformedReport, markdownChange, validSlug, validSource } from './malformed-pages.mjs';
+import { listTrash, matchesPage, pageHistory } from './page-recovery.mjs';
 
 const app = express();
 app.disable('x-powered-by');
@@ -68,15 +70,51 @@ app.get('/api/graph', brainRoute(async (req, res, { call }) => {
 }));
 
 app.get('/api/page', brainRoute(async (req, res, { call, mode }) => {
-  const slug = req.query.slug;
+  const { slug, sourceId } = req.query;
   if (typeof slug !== 'string' || !slug || slug.length > 300) return res.status(400).json({ error: 'Invalid slug' });
+  if (sourceId !== undefined && (!validSource(sourceId) || !validSlug(slug))) return res.status(400).json({ error: 'Invalid page identity' });
+  const target = sourceId === undefined ? { slug } : { slug, source_id: sourceId };
   const [page, outgoing, incoming] = await Promise.all([
-    call('get_page', { slug }), call('get_links', { slug }), call('get_backlinks', { slug }),
+    call('get_page', target), call('get_links', target), call('get_backlinks', target),
   ]);
   if (!page || page.error === 'page_not_found') return res.status(404).json({ error: 'Page not found' });
   if (page.error) throw new Error('GBrain refused the page lookup');
+  if (sourceId !== undefined && !exactPage(page, slug, sourceId)) return res.status(404).json({ error: 'Page not found in this source' });
   const revision = mode === 'http' && page.slug === slug && !page.resolved_slug && page.source_id ? page.revision : null;
   res.json({ page: asPage(page), revision, outgoing: outgoing.map(asLink), incoming: incoming.map(asLink) });
+}));
+
+app.get('/api/operations/malformed-pages', brainRoute(async (_req, res, { call }) => {
+  res.json(await malformedReport(call));
+}));
+
+const markdownRead = { include_content: true, content_only: true, body: 'full' };
+const validRevision = value => typeof value === 'string' && value.length > 0 && value.length <= 256;
+
+app.get('/api/trash', brainRoute(async (req, res, { call, mode }) => {
+  const raw = req.query.offset ?? '0';
+  if (typeof raw !== 'string' || !/^\d{1,8}$/.test(raw)) return res.status(400).json({ error: 'Invalid Trash offset' });
+  res.json({ ...await listTrash(call, Number(raw)), canRestore: mode === 'http' });
+}));
+
+app.get('/api/page/history', brainRoute(async (req, res, { call, mode }) => {
+  if (mode !== 'http') return res.status(403).json({ error: 'Version History requires the HTTP transport.' });
+  const { slug, sourceId } = req.query;
+  if (!validSlug(slug) || !validSource(sourceId)) return res.status(400).json({ error: 'Invalid page identity' });
+  const before = await call('get_page', { slug, source_id: sourceId });
+  if (!exactPage(before, slug, sourceId)) return res.status(404).json({ error: 'Page not found' });
+  res.json(await pageHistory(call, before));
+}));
+
+app.get('/api/page/markdown', brainRoute(async (req, res, { call, mode }) => {
+  const { slug, sourceId, revision } = req.query;
+  if (mode !== 'http') return res.status(403).json({ error: 'Editing requires the HTTP transport.' });
+  if (!validSlug(slug) || !validSource(sourceId) || !validRevision(revision)) return res.status(400).json({ error: 'Invalid page identity or revision' });
+  const page = await call('get_page', { slug, source_id: sourceId, ...markdownRead });
+  if (!editableMarkdown(page, slug, sourceId) || page.revision !== revision) {
+    return res.status(409).json({ error: 'The exact editable Markdown is unavailable or the page changed.' });
+  }
+  res.json({ content: page.content });
 }));
 
 function requireLocalWrite(req, res, next) {
@@ -120,8 +158,8 @@ function requireEmptyObject(req, res, next) {
   next();
 }
 
-app.get('/api/operations/atom-drain/backlog', brainRoute(async (_req, res, { atomBacklog }) => {
-  res.json({ backlog: await atomBacklog() });
+app.get('/api/operations/atom-drain/backlog', brainRoute(async (req, res, { atomBacklog }) => {
+  res.set('Cache-Control', 'no-store').json({ backlog: await atomBacklog({ fresh: req.query.fresh === '1' }) });
 }));
 
 app.get('/api/operations/atom-drain', route(async (_req, res) => {
@@ -165,6 +203,53 @@ function operationError(message) {
   };
 }
 
+app.put('/api/page/markdown', requireLocalWrite, express.json({ limit: '1536kb', inflate: false }), httpWrite(async (req, res) => {
+  const { slug, sourceId, revision, content } = req.body ?? {};
+  if (!validSlug(slug) || !validSource(sourceId) || !validRevision(revision) ||
+      typeof content !== 'string' || Buffer.byteLength(content) > 256 * 1024 || !/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/.test(content)) {
+    return res.status(400).json({ error: 'Expected complete Markdown with frontmatter and an exact page revision.' });
+  }
+  const { call } = http;
+  const target = { slug, source_id: sourceId };
+  const before = await call('get_page', { ...target, ...markdownRead });
+  if (!editableMarkdown(before, slug, sourceId) || before.revision !== revision) {
+    return res.status(409).json({ error: 'The exact editable Markdown is unavailable or the page changed.' });
+  }
+  if (before.content === content) return res.sendStatus(204);
+  const receipt = await call('edit_page', { ...target, edits: [markdownChange(before.content, content)],
+    expected_revision: revision, refuse_lowering: true, request_id: randomUUID() });
+  const committedRevision = receipt?.revision ?? receipt?.outcome?.revision;
+  if (receipt?.error || typeof committedRevision !== 'string') throw new Error('GBrain write not confirmed');
+  const after = await call('get_page', { ...target, ...markdownRead });
+  if (!editableMarkdown(after, slug, sourceId) || after.revision !== committedRevision || after.content !== content) throw new Error('GBrain edit could not be verified');
+  settings.invalidateHealth();
+  res.sendStatus(204);
+}), operationError('Invalid page edit request'));
+
+app.post('/api/trash/restore', requireLocalWrite, express.json({ limit: '4kb', inflate: false }), httpWrite(async (req, res) => {
+  const { slug, sourceId, deletedAt } = req.body ?? {};
+  if (!validSlug(slug) || !validSource(sourceId) || typeof deletedAt !== 'string' || deletedAt.length > 50 || !Number.isFinite(Date.parse(deletedAt))) {
+    return res.status(400).json({ error: 'Invalid deleted page identity' });
+  }
+  const { call } = http;
+  const target = { slug, source_id: sourceId };
+  const before = await call('get_page', { ...target, include_deleted: true });
+  if (!matchesPage(before, slug, sourceId) || before.deleted_at !== deletedAt || !validRevision(before.revision)) {
+    return res.status(409).json({ error: 'The deleted page changed or is no longer available. Reload Trash.' });
+  }
+  const receipt = await call('restore_page', { slug, source_id: sourceId, expected_revision: before.revision, request_id: randomUUID() });
+  const outcome = receipt?.outcome ?? receipt;
+  const revision = receipt?.revision ?? outcome?.revision;
+  if (receipt?.error || (!validRevision(revision) && outcome?.status !== 'restored')) throw new Error('Restore not confirmed');
+  const after = await call('get_page', target);
+  if (!exactPage(after, slug, sourceId) || !validRevision(after.revision) || after.revision === before.revision ||
+      (revision !== undefined && after.revision !== revision) || (before.id != null && after.id !== before.id)) {
+    throw new Error('Restore readback failed');
+  }
+  settings.invalidateHealth();
+  res.sendStatus(204);
+}));
+
 app.delete('/api/page', requireLocalWrite, express.json({ limit: '4kb' }), httpWrite(async (req, res) => {
   const { call } = http;
   const { slug, sourceId, revision } = req.body ?? {};
@@ -183,6 +268,7 @@ app.delete('/api/page', requireLocalWrite, express.json({ limit: '4kb' }), httpW
   if (receipt?.error) throw new Error('GBrain refused the deletion');
   const after = await call('get_page', { ...target, include_deleted: true });
   if (!matches(after) || !after.deleted_at) throw new Error('GBrain deletion could not be verified');
+  settings.invalidateHealth();
   res.sendStatus(204);
 }));
 
