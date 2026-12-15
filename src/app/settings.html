@@ -1,0 +1,55 @@
+<button type="button" class="gear" aria-label="Settings" title="Settings" aria-haspopup="dialog" (click)="open(dialog)">
+  <span aria-hidden="true">⚙</span>
+</button>
+<dialog #dialog aria-labelledby="atlas-settings-title" (cancel)="saving() && $event.preventDefault()">
+  <header>
+    <h2 id="atlas-settings-title">Settings</h2>
+    <button type="button" class="close" aria-label="Close settings" autofocus [disabled]="saving()" (click)="dialog.close()">×</button>
+  </header>
+
+  <form (ngSubmit)="saveTransport()">
+    <fieldset [disabled]="!transport() || saving()">
+      <legend>Atlas transport</legend>
+      <label><input type="radio" name="transport" value="http" [ngModel]="transportDraft()" (ngModelChange)="transportDraft.set($event)" /> HTTP · MCP wrapper</label>
+      <label><input type="radio" name="transport" value="stdio" [ngModel]="transportDraft()" (ngModelChange)="transportDraft.set($event)" /> Stdio · local GBrain CLI</label>
+      <p>Atlas write actions require HTTP. Atlas has no verified deployment match for page deletion, maintenance, or model changes.</p>
+      <button type="submit" [disabled]="transportDraft() === transport()">
+        {{ saving() === 'transport' ? 'Checking connection…' : 'Save transport' }}
+      </button>
+    </fieldset>
+    @if (transportError()) { <p class="settings-error" role="alert">{{ transportError() }}</p> }
+    <p class="settings-status" role="status">{{ transportStatus() }}</p>
+  </form>
+
+  <form (ngSubmit)="saveModel()">
+    <fieldset [disabled]="!modelSettings()?.writable || !modelSettings()?.readable || saving()">
+      <legend>GBrain main model</legend>
+      <p>Configured value · <strong>{{ modelLoading() ? 'Reading…' : modelSettings()?.current ?? (modelSettings()?.readable ? 'Unset' : 'Unavailable') }}</strong></p>
+      <label for="atlas-main-model">Nous proxy candidate</label>
+      <select id="atlas-main-model" name="model" [ngModel]="modelDraft()" (ngModelChange)="modelDraft.set($event)">
+        <option value="" disabled>Choose a model</option>
+        @for (model of modelSettings()?.models ?? []; track model) {
+          <option [value]="model">{{ model }}</option>
+        }
+      </select>
+      <p>These candidates come from previously observed local Nous routes. Live availability is unverified.</p>
+      @if (modelSettings() && !modelSettings()?.writable) {
+        <p>Model changes require the trusted HTTP endpoint and operator opt-in for the Nous route.</p>
+      }
+      <button type="submit" [disabled]="!modelDraft() || modelDraft() === modelSettings()?.current">
+        {{ saving() === 'model' ? 'Verifying model…' : 'Save main model' }}
+      </button>
+    </fieldset>
+    @if (modelError()) { <p class="settings-error" role="alert">{{ modelError() }}</p> }
+    <p class="settings-status" role="status">{{ modelStatus() }}</p>
+  </form>
+
+  <fieldset aria-describedby="atlas-embedding-note">
+    <legend>Embeddings</legend>
+    <ul class="embedding-list">
+      <li>Ollama · <code>qwen3-embedding:4b</code></li>
+      <li><button type="button" disabled>Nous · migration required</button> <code>qwen/qwen3-embedding-4b</code></li>
+    </ul>
+    <p id="atlas-embedding-note">Nous lists this model. GBrain treats the provider change as a new embedding signature even at the same dimension. Atlas will not switch without a supported migration and explicit cost authorization.</p>
+  </fieldset>
+</dialog>

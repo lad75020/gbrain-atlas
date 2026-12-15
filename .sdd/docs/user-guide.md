@@ -1,0 +1,83 @@
+# User Guide
+
+## Features
+
+### Browse recent memory pages
+
+The graph shows the most recently updated pages first while the rest load. Page colors indicate type; the type list grows as more pages arrive. Selecting a type loads matching pages from GBrain in the same way.
+
+### Inspect pages and connections
+
+Select a node to see its title, type, slug, source, update date, tags, plain-text memory and incoming/outgoing links in the inspector. Select a connection to inspect its linked page. Neighbor pages can be added to the current graph as placeholder nodes when you inspect a page. Source: `src/app/app.ts:75-92`, `src/app/app.html:68-79`.
+
+### Search, filter and focus
+
+Search queries GBrain's indexed memory; it is separate from the server-backed page-type filter. `Linked pages` hides disconnected nodes. `Focus neighborhood` shows links incident to the selected page and their endpoints, with relationship labels. Use the zoom controls to enlarge or reduce the SVG view. Source: `src/app/app.ts:35-64,98-119`, `src/app/app.html:25-63`.
+
+## Usage Instructions
+
+### Open and browse
+
+**Prerequisites:** Start the local application and ensure GBrain is available, as described in [deployment-guide.md](deployment-guide.md). Open `http://127.0.0.1:4318/`.
+
+1. Start exploring as soon as the first nodes appear. If the connection fails, check the local GBrain service and select `Retry`.
+2. On wide screens, choose a page type on the left to load matching pages or select `Refresh` to reload the current type.
+3. Connections load in the background and make the most connected pages larger and more central. Select `Show all links` to reveal lines as connections arrive, or `Linked pages` to hide unconnected pages after loading.
+4. Select `Reset view` to clear the filters, focus and zoom.
+
+In **Date range (UTC)**, choose **Update date** or **Created date** to set which timestamp the calendars use. Both dates are inclusive and either can be blank. Changing the field or a date refreshes pages and connections automatically; **Clear dates** removes the bounds. A spinner identifies which stage is still loading.
+
+**Expected result:** Pages appear as nodes, and requested links between visible pages appear as directed lines.
+
+### Inspect and follow a relationship
+
+1. Click a node, or tab to it and press Enter or Space.
+2. Read its details, including **Created (UTC)** and **Updated (UTC)**, in the right-hand inspector.
+3. Select a connection in the inspector to follow it to another page.
+4. Select `Focus neighborhood` to limit the graph to the selected node and its visible connections. Hover a line for its relationship type, or read labels in focused mode.
+
+**Expected result:** The inspector updates with the selected page's memory and links. Source: `src/app/app.ts:75-92,109-112`, `src/app/app.html:45-59,68-79`.
+
+### Delete a page
+
+Open the page in the inspector, select the trash icon, and confirm the page name. Atlas removes the page from the graph after verifying GBrain's soft delete. Cancel leaves it untouched. GBrain supports recovery through `restore_page` within 72 hours; Atlas does not purge pages.
+
+### Search memory
+
+1. Enter text in `Search your memory...` and press Enter.
+2. Select a result with a page slug to inspect it. A result without a slug is disabled.
+3. Select `Close results` to dismiss the result list.
+
+**Expected result:** Up to 25 results are requested from GBrain; selecting one shows its details and may extend the current graph. Source: `server/index.mjs:50-55`, `src/app/app.ts:94-104`, `src/app/app.html:25-39`.
+
+## Configuration
+
+The browser has no user-editable settings file in this repository. Page type, `Linked pages`, focus and zoom are temporary view controls; they are not persisted. The local server operator can set `GBRAIN_MCP_URL` for the MCP wrapper and `PORT` for the loopback HTTP port. The development proxy still targets port 4318 unless `proxy.conf.json` is changed. See [configuration-guide.md](configuration-guide.md) for details. Sources: `src/app/app.ts:20-34,109-116`, `server/gbrain.mjs:14-23`, `server/index.mjs:68-70`, `proxy.conf.json:1-6`.
+
+## Common Workflows
+
+### Find a page and explore its neighbors
+
+1. Submit a GBrain search query.
+2. Select a result to open its inspector.
+3. Follow a connection or choose `Focus neighborhood`.
+4. If a page is not in the current graph, inspect its details through a search result or connection.
+5. Select `Reset view` to restore the unfiltered graph, or use `Refresh` to reload the current type.
+
+## Troubleshooting
+
+### Could not connect to GBrain
+
+If the graph displays `Could not connect to GBrain. Check the local MCP service and retry.`, confirm the MCP wrapper is running and check `/api/health` before choosing `Retry`. The server returns 502 on MCP failures. Source: `src/app/app.ts:67-72`, `src/app/app.html:30`, `server/index.mjs:61-64`.
+
+### Some connections are missing
+
+A warning about failed link lookups means the graph may omit edges. Choose `Retry links` after checking GBrain. The inspector can load a page's own relationships without a bulk link lookup.
+
+### Search or page details fail
+
+`Search failed. Try again.` and `Could not load this page.` are client error states. Verify GBrain with the health check in the deployment guide, then retry the action. A search result without a usable slug cannot be selected. Source: `src/app/app.ts:90-104`, `src/app/app.html:35-37`.
+
+### Only the first pages are visible
+
+While “Loading the rest of the pages…” is visible, the graph is still filling in. If the background request fails, the first pages remain available and you can select `Retry`.

@@ -1,0 +1,72 @@
+<section aria-labelledby="operations-health-title">
+  <h2 id="operations-health-title">GBrain health</h2>
+  <ul class="indicators">
+    @for (group of groups(); track group.id) {
+      <li class="indicator" (pointerenter)="hover(group.id, $event)" (pointerleave)="leave(group.id)">
+        <button type="button" [attr.data-state]="group.state"
+          [attr.aria-describedby]="'health-details-' + group.id"
+          (focus)="focus(group.id)" (blur)="blur(group.id)" (click)="toggle(group.id)">
+          <span class="glyph" aria-hidden="true">{{ statuses[group.state].glyph }}</span>
+          <span>{{ group.name }}</span>
+          <span class="status">{{ statuses[group.state].label }}</span>
+        </button>
+        <div class="tooltip" role="tooltip" [id]="'health-details-' + group.id" [hidden]="open() !== group.id">
+          <ul>
+            @for (item of group.checks; track $index) {
+              <li [attr.data-state]="item.state">
+                <span class="glyph" aria-hidden="true">{{ statuses[item.state].glyph }}</span>
+                <span>
+                  <span class="visually-hidden">{{ statuses[item.state].label }}. </span>{{ item.message }}
+                  @if (item.count !== undefined) {
+                    <strong>{{ item.lowerBound ? 'At least ' : '' }}{{ item.count }}@if (item.cap !== undefined) { / {{ item.cap }} }</strong>
+                  } @else if (item.cap !== undefined) {
+                    <small>Cap {{ item.cap }}</small>
+                  }
+                  @for (fact of (item.counts | keyvalue); track fact.key) {
+                    <small>{{ fact.key === 'malformed' && item.malformedLowerBound ? 'At least ' : '' }}{{ fact.value }} {{ fact.key }}</small>
+                  }
+                  @if (item.origin) { <small>Origin · {{ item.origin }}</small> }
+                  @if (item.at) { <small>{{ item.at | date:'MMM d, y, HH:mm':'UTC' }} UTC</small> }
+                </span>
+              </li>
+            }
+          </ul>
+        </div>
+      </li>
+    }
+  </ul>
+  <button class="operation-action atom-toggle" type="button" role="switch" aria-label="Automatic extraction"
+    [attr.aria-checked]="autoDrain()?.enabled ?? false" [disabled]="autoDrainDisabled()"
+    aria-describedby="atom-auto-status" (click)="toggleAutoDrain()">
+    Automatic extraction · {{ autoDrain() ? (autoDrain()?.enabled ? 'On' : 'Off') : 'Unavailable' }}
+  </button>
+  <p class="operation-status" id="atom-auto-status" role="status" aria-atomic="true">
+    @if (autoDrain()?.reason; as reason) { {{ reason }} }
+    {{ autoDrainError() }}
+  </p>
+  <p class="operation-status" id="atom-backlog-status">
+    @if (atomBacklog(); as status) {
+      @if (autoDrain()?.enabled && autoDrain()?.atomBacklog != null) { Atom backlog for this run · {{ autoDrain()?.atomBacklog }} }
+      @else if (status.backlog !== null) { Atom backlog · {{ status.backlog }} }
+      @else { Atom backlog unavailable }
+    } @else { Checking atom backlog… }
+    @if (autoDrain()?.linkBacklog != null) {
+      <br />{{ autoDrain()?.enabled ? 'Link and timeline passes remaining' : 'Link and timeline passes at last check' }} · {{ autoDrain()?.linkBacklog }}
+    }
+  </p>
+  <p class="operation-status drain-status" id="atom-drain-status" role="status" aria-atomic="true"
+    [attr.data-state]="drainJob()?.state">
+    @if (drainJob()?.state === 'running' || autoDrain()?.operation === 'links') {
+      <span class="spinner atom-spinner" aria-hidden="true"></span>
+    }
+    {{ drainMessage() }}
+  </p>
+  <button class="operation-action" type="button" [disabled]="repairDisabled()"
+    aria-describedby="stale-repair-status" (click)="runStalePageRepair()">
+    @if (repairBusy()) {
+      <span class="spinner" aria-hidden="true"></span>
+    }
+    Repair pages
+  </button>
+  <p class="operation-status" id="stale-repair-status" role="status" aria-atomic="true">{{ repairMessage() }}</p>
+</section>

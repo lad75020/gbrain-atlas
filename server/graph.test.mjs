@@ -1,0 +1,104 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { loadAllPages, loadAllLinks, parseDateRange } from './graph.mjs';
+
+test('update dates include both UTC boundary days and a preview skips newer batches', async () => {
+  const rows = [...Array.from({ length: 100 }, () => ({ updated_at: '2026-03-03T00:00:00Z' })),
+    { slug: 'end', updated_at: '2026-03-02T23:59:59.999Z' },
+    { slug: 'start', updated_at: '2026-03-01T00:00:00Z' },
+    { slug: 'old', updated_at: '2026-02-28T23:59:59.999Z' }, { slug: 'unknown' }];
+  const range = parseDateRange('2026-03-01', '2026-03-02');
+  const result = await loadAllPages(async (_tool, { offset, limit }) => rows.slice(offset, offset + limit), undefined, { range, preview: true });
+  assert.deepEqual(result.map(page => page.slug), ['end', 'start']);
+  assert.equal(parseDateRange('2026-02-29', undefined), null);
+  assert.equal(parseDateRange('2026-03-02', '2026-03-01'), null);
+  assert.equal(parseDateRange(['2026-03-01'], undefined), null);
+});
+
+test('created-date filtering uses exact page timestamps, not update dates', async () => {
+  const rows = [
+    { slug: 'old', source_id: 'brain', updated_at: '2026-03-01T10:00:00Z' },
+    { slug: 'match', source_id: 'brain', updated_at: '2026-04-04T00:00:00Z' },
+    { slug: 'next', source_id: 'brain', created_at: '2026-03-02T00:00:00Z' },
+  ];
+  const lookups = [];
+  const result = await loadAllPages(async (tool, args) => {
+    if (tool === 'list_pages') {
+      assert.equal(args.sort, 'slug');
+      assert.equal(args.updated_after, undefined);
+      return rows;
+    }
+    assert.equal(tool, 'get_page');
+    assert.equal(args.source_id, 'brain');
+    lookups.push(args.slug);
+    return { slug: args.slug, source_id: 'brain', created_at: args.slug === 'match' ? '2026-03-01T00:00:00Z' : '2026-02-28T23:59:59Z' };
+  }, 'note', { range: parseDateRange('2026-03-01', '2026-03-01', 'created') });
+  assert.deepEqual(result.map(page => page.slug), ['match']);
+  assert.deepEqual(lookups, ['old', 'match']);
+  assert.equal(parseDateRange(undefined, undefined, 'invalid'), null);
+});
+
+test('loads every page across bounded GBrain batches before applying a type filter', async () => {
+  const rows = Array.from({ length: 205 }, (_, n) => ({ slug: `page/${n}`, type: n % 2 ? 'project' : 'note' }));
+  const calls = [];
+  const pages = await loadAllPages(async (name, args) => {
+    calls.push({ name, ...args });
+    return rows.slice(args.offset, args.offset + args.limit);
+  }, 'project');
+  assert.equal(pages.length, 205);
+  assert.deepEqual(calls.map(({ offset, limit, type }) => ({ offset, limit, type })), [
+    { offset: 0, limit: 100, type: 'project' },
+    { offset: 100, limit: 100, type: 'project' },
+    { offset: 200, limit: 100, type: 'project' },
+  ]);
+});
+
+test('a graph preview reads only one full page batch', async () => {
+  const offsets = [];
+  const pages = await loadAllPages(async (name, { limit, offset }) => {
+    assert.equal(name, 'list_pages');
+    offsets.push(offset);
+    return offset === 0 ? Array.from({ length: limit }, (_, n) => ({ slug: `preview/${n}` })) : [];
+  }, undefined, { preview: true });
+  assert.equal(pages.length, 100);
+  assert.deepEqual(offsets, [0]);
+});
+
+test('disconnecting a graph client stops scheduling link reads', async () => {
+  const controller = new AbortController();
+  const pages = Array.from({ length: 30 }, (_, n) => ({ slug: `links/${n}` }));
+  let calls = 0;
+  await assert.rejects(loadAllLinks(async () => {
+    calls++;
+    controller.abort();
+    return [];
+  }, pages, { signal: controller.signal }), { name: 'AbortError' });
+  assert.equal(calls, 1);
+});
+
+test('loads every link on demand and reports failed page lookups without hiding successful links', async () => {
+  const pages = [{ slug: 'a' }, { slug: 'b' }, { slug: 'c' }];
+  const result = await loadAllLinks(async (_name, { slug }) => {
+    if (slug === 'b') throw new Error('link lookup failed');
+    return slug === 'a'
+      ? [{ from_slug: 'a', to_slug: 'c', link_type: 'related_to' }, { from_slug: 'a', to_slug: 'outside', link_type: 'mentions' }]
+      : [{ from_slug: 'c', to_slug: 'a', link_type: 'mentions' }];
+  }, pages);
+  assert.equal(result.linkErrors, 1);
+  assert.deepEqual(result.links.map(link => `${link.from}:${link.to}`), ['a:c', 'c:a']);
+});
+
+test('publishes the first relationship batch before reading the rest of the graph', async () => {
+  const pages = Array.from({ length: 205 }, (_, i) => ({ slug: `page/${i}` }));
+  const delivered = [];
+  const result = await loadAllLinks(async (name, { slug }) => {
+    assert.equal(name, 'get_links');
+    const index = Number(slug.split('/')[1]);
+    if (index >= 100 && !delivered.length) throw new Error('first batch not delivered');
+    if (index === 204) throw new Error('fixture lookup failure');
+    return [{ from_slug: slug, to_slug: 'page/204' }, { from_slug: slug, to_slug: 'outside' }];
+  }, pages, { onBatch: batch => delivered.push(batch) });
+  assert.deepEqual(delivered.map(batch => batch.links.length), [100, 100, 4]);
+  assert.deepEqual(delivered.flatMap(batch => batch.links), result.links);
+  assert.equal(result.linkErrors, 1);
+});

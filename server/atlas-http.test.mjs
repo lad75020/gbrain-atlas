@@ -1,0 +1,851 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+
+const sample = { slug: 'fixture/page', source_id: 'brain', title: 'Disposable fixture', type: 'note', revision: 'r1', created_at: '2026-02-28T00:00:00.000Z', updated_at: '2026-03-01T00:00:00.000Z' };
+const later = { ...sample, slug: 'fixture/later', title: 'Later fixture', created_at: '2026-03-01T23:59:59.999Z', updated_at: '2026-03-02T00:00:00.000Z' };
+
+// The standalone mode also gives browser tests a disposable backend using the real Atlas server.
+async function startFixture({ operations = {}, budget = '2', drain = {}, repair = {}, extraPages = [] } = {}) {
+  const calls = [];
+  const directory = await mkdtemp(join(tmpdir(), 'atlas-fixture-'));
+  const cli = join(directory, 'fake-gbrain.mjs');
+  const hermes = join(directory, 'fake-hermes.mjs');
+  const receipt = join(directory, 'receipt.json');
+  const linkReceipt = join(directory, 'link-receipt.json');
+  const repairReceipt = join(directory, 'repair-receipt.json');
+  const repairDone = join(directory, 'repair-done');
+  const job = {
+    id: 501, name: 'extract-atoms-drain', status: 'waiting', queue: 'default',
+    created_at: new Date().toISOString(), data: { sourceId: drain.source ?? 'brain', window: 120 },
+    max_attempts: 1, timeout_ms: 600000, error_text: 'private fixture job data',
+  };
+  await writeFile(cli, `#!${process.execPath}
+import { existsSync, writeFileSync } from 'node:fs';
+const args = process.argv.slice(2);
+if (args[0] === 'status') {
+  console.log(JSON.stringify({ complete: true, queue: { active: 0, waiting: 0 }, locks: [] }));
+  process.exit(0);
+}
+if (args[0] === 'extract') {
+  const path = ${JSON.stringify(linkReceipt)};
+  const due = !existsSync(path) ? ${drain.linkBacklog ?? 0} : 0;
+  if (args.includes('--dry-run')) {
+    console.log(JSON.stringify({ action: 'extract_stale_dry_run', complete: true, stale_pages: due, limit: 25,
+      selected_stale_pages: Math.min(due, 25), mention_due_pages: 0, selected_mention_due_pages: 0 }));
+  } else {
+    writeFileSync(path, JSON.stringify(args));
+    console.log(JSON.stringify({ action: 'extract_stale_done', complete: true, pages_processed: due, stale_remaining: 0 }));
+  }
+  process.exit(0);
+}
+writeFileSync(${JSON.stringify(receipt)}, JSON.stringify(args));
+console.error('private CLI diagnostics');
+console.log(${JSON.stringify(JSON.stringify(job))});
+`, { mode: 0o700 });
+  if (!repair.missingCli) {
+    await writeFile(hermes, `#!${process.execPath}
+import { writeFileSync } from 'node:fs';
+import { setTimeout } from 'node:timers/promises';
+writeFileSync(${JSON.stringify(repairReceipt)}, JSON.stringify(process.argv.slice(2)));
+console.log('private Hermes stdout');
+console.error('private Hermes stderr');
+await setTimeout(${repair.delayMs ?? 250});
+writeFileSync(${JSON.stringify(repairDone)}, 'true');
+process.exitCode = ${repair.exitCode ?? 0};
+`, { mode: 0o700 });
+  }
+  const readJson = async path => {
+    try { return JSON.parse(await readFile(path, 'utf8')); }
+    catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  };
+  const submittedArgs = () => readJson(receipt);
+  const repairArgs = () => readJson(repairReceipt);
+  let manualJob = job;
+  let manualVisible = true;
+  let activeUntil;
+  const release = {};
+  const gate = {};
+  for (const phase of ['autoBacklog', 'drainVerification', 'repairPreflight', 'repairVerification']) {
+    if (drain[phase] || repair[phase]) {
+      const { promise, resolve } = Promise.withResolvers();
+      gate[phase] = promise;
+      release[phase] = resolve;
+    }
+  }
+  async function jobs() {
+    const rows = [...(drain.jobs ?? [])];
+    if (await submittedArgs()) {
+      if (drain.activeMs) {
+        activeUntil ??= Date.now() + drain.activeMs;
+        manualJob = { ...job, status: Date.now() < activeUntil ? 'active' : 'completed' };
+      }
+      rows.push(manualJob);
+    }
+    return rows;
+  }
+  let deleted = false;
+  const mock = createServer(async (req, res) => {
+    if (req.method !== 'POST' || req.url !== '/mcp') return res.writeHead(405).end();
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const { id, method, params } = JSON.parse(body);
+    if (method === 'notifications/initialized') return res.writeHead(202).end();
+    let result;
+    if (method === 'initialize') {
+      result = { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } };
+    } else if (method === 'tools/call') {
+      const args = params.arguments;
+      calls.push(params);
+      let value;
+      if (Object.hasOwn(operations, params.name)) {
+        if (params.name === 'gbrain_run_doctor') await gate.autoBacklog;
+        await new Promise(resolve => setTimeout(resolve, 40));
+        value = operations[params.name];
+        if (typeof value === 'function') value = value(args);
+        if (value === 'denied') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32601, message: 'private upstream error' } }));
+        }
+      } else switch (params.name) {
+        case 'gbrain_get_brain_identity': value = { engine: 'postgres' }; break;
+        case 'gbrain_quarantine_list': value = { count: 0, truncated: false }; break;
+        case 'gbrain_get_health': {
+          const finished = await access(repairDone).then(() => true, error => {
+            if (error.code === 'ENOENT') return false;
+            throw error;
+          });
+          const stale_pages = finished
+            ? (Object.hasOwn(repair, 'remaining') ? repair.remaining : 0)
+            : (Object.hasOwn(repair, 'before') ? repair.before : 3);
+          await gate[finished ? 'repairVerification' : 'repairPreflight'];
+          value = { stale_pages, missing_embeddings: 6, migrations: { pending: [], partial: [], wedged: [] } };
+          break;
+        }
+        case 'gbrain_get_job_stats': {
+          const by_status = {};
+          for (const row of await jobs()) by_status[row.status] = (by_status[row.status] ?? 0) + 1;
+          value = { by_status, wedged: false,
+            queue_health: { waiting: by_status.waiting ?? 0, active: by_status.active ?? 0, stalled: 0 } };
+          break;
+        }
+        case 'gbrain_list_jobs': {
+          const rows = await jobs();
+          value = args.status ? rows.filter(row => row.status === args.status) : rows;
+          value = value.slice(0, args.limit);
+          break;
+        }
+        case 'gbrain_get_job':
+          await jobs();
+          await gate.drainVerification;
+          value = args.id === job.id && manualVisible && await submittedArgs()
+            ? { ...manualJob, ...drain.readback }
+            : { error: 'private job lookup' };
+          break;
+        case 'gbrain_get_stats': value = { page_count: 2 + extraPages.length }; break;
+        case 'gbrain_list_pages':
+          await new Promise(resolve => setTimeout(resolve, 300));
+          value = [...(deleted ? [later] : [later, sample]), ...extraPages]
+            .filter(p => !args.updated_after || Date.parse(p.updated_at) > Date.parse(args.updated_after))
+            .slice(args.offset, args.offset + args.limit);
+          break;
+        case 'gbrain_get_page':
+          if (args.slug === sample.slug && (!deleted || args.include_deleted)) value = { ...sample, ...(deleted ? { deleted_at: '2026-03-03T00:00:00Z' } : {}) };
+          else if (args.slug === later.slug) value = later;
+          else value = extraPages.find(page => page.slug === args.slug) ?? { error: 'page_not_found' };
+          break;
+        case 'gbrain_get_links':
+        case 'gbrain_get_backlinks':
+          await new Promise(resolve => setTimeout(resolve, 300));
+          value = [];
+          break;
+        case 'gbrain_delete_page':
+          if (args.slug === sample.slug && args.source_id === sample.source_id && args.expected_revision === sample.revision && args.purge === false) {
+            deleted = true;
+            value = { status: 'committed' };
+          } else value = { error: 'unexpected_delete_arguments' };
+          break;
+        default: value = { error: 'unexpected_tool' };
+      }
+      result = { content: [{ type: 'text', text: JSON.stringify(value) }] };
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ jsonrpc: '2.0', id, result }));
+  });
+  try {
+    mock.listen(0, '127.0.0.1');
+    await once(mock, 'listening');
+  } catch (error) {
+    await rm(directory, { recursive: true, force: true });
+    throw error;
+  }
+  const app = spawn(process.execPath, ['--input-type=module', '-e',
+    `const atlas = await import('./server/index.mjs');
+     atlas.startAtlas(${drain.trusted === false || repair.trusted === false ? '' : '{ trustedOperationsMcpUrl: process.env.GBRAIN_MCP_URL }'});`], {
+    env: { PATH: process.env.PATH, PORT: '0', ATLAS_DRAIN_DAILY_USD: budget, ATLAS_SETTINGS_PATH: join(directory, 'settings.json'),
+      GBRAIN_MCP_URL: `http://127.0.0.1:${mock.address().port}/mcp`,
+      ...(drain.enabled === false ? {} : { ATLAS_GBRAIN_CLI: cli }),
+      ...(drain.source ? { ATLAS_DRAIN_SOURCE_ID: drain.source } : {}),
+      ...(repair.enabled === false ? {} : { ATLAS_HERMES_CLI: hermes }),
+    },
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  const stopApp = async () => {
+    if (app.exitCode === null && app.signalCode === null) {
+      const exit = once(app, 'exit');
+      app.kill('SIGTERM');
+      await exit;
+    }
+  };
+  const stop = async () => {
+    await stopApp();
+    release.autoBacklog?.();
+    await new Promise(resolve => mock.close(resolve));
+    await rm(directory, { recursive: true, force: true });
+  };
+  try {
+    const [chunk] = await once(app.stdout, 'data', { signal: AbortSignal.timeout(6000) });
+    const base = chunk.toString().match(/http:\/\/127\.0\.0\.1:[1-9]\d*/)?.[0];
+    assert.ok(base);
+    return {
+      base, calls, stop, stopApp, submittedArgs, repairArgs, release,
+      linkArgs: () => readJson(linkReceipt),
+      setManualJob: (status, result) => { manualJob = { ...job, status, result }; },
+      hideManualJob: () => { manualVisible = false; },
+    };
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+}
+
+if (process.argv.includes('--serve-fixture') || process.argv.includes('--serve-ring-fixture')) {
+  const ringFixture = process.argv.includes('--serve-ring-fixture');
+  const extraPages = ['concept', 'meeting', 'person', 'project', 'company', 'custom-research-brief']
+    .map(type => ({ ...sample, slug: `fixture/${type}`, title: `Fixture ${type}`, type }));
+  let backlog = 100;
+  if (ringFixture) {
+    extraPages.push(...Array.from({ length: 64 }, (_, i) => ({
+      ...sample, slug: `ring-${i}`, title: `Ring ${i}`, type: i % 2 ? 'person' : 'project',
+    })));
+  }
+  const fixture = await startFixture({ drain: { activeMs: 14_000 }, repair: { delayMs: 5000 }, extraPages, operations: {
+    ...(ringFixture ? { gbrain_get_links: args => {
+      const match = /^ring-(\d+)$/.exec(args.slug);
+      if (!match || Number(match[1]) % 2) return [];
+      return [{ from_slug: args.slug, to_slug: `ring-${Number(match[1]) + 1}`, link_type: 'related_to' }];
+    } } : {}),
+    gbrain_run_doctor: () => {
+      const count = Math.max(0, backlog--);
+      return { checks: [{ name: 'extract_atoms_backlog', status: 'ok', details: {
+        backlog: count, backlog_by_source: [{ source_id: 'brain', backlog: count }],
+      } }] };
+    },
+  } });
+  console.log(fixture.base);
+  process.once('SIGTERM', () => fixture.stop());
+  process.once('SIGINT', () => fixture.stop());
+} else {
+  function runOperation(base, operation, { origin = base, body = '{}', site = 'same-origin', type = 'application/json', encoding } = {}) {
+    return fetch(`${base}/api/operations/${operation}`, {
+      method: 'POST', headers: { Origin: origin, 'Content-Type': type, 'Sec-Fetch-Site': site,
+        ...(encoding ? { 'Content-Encoding': encoding } : {}) }, body,
+    });
+  }
+  const runDrain = (base, options) => runOperation(base, 'atom-drain', options);
+  const setAuto = (base, enabled, options) => runOperation(base, 'atom-drain/auto', {
+    body: JSON.stringify({ enabled }), ...options,
+  });
+  const runRepair = (base, options) => runOperation(base, 'stale-page-repair', options);
+  async function drainStatus(base) {
+    const response = await fetch(`${base}/api/operations/atom-drain`);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    const { auto, ...status } = await response.json();
+    assert.doesNotMatch(JSON.stringify(status), /private|sourceId|error_text|result/);
+    return status;
+  }
+  async function autoStatus(base) {
+    const response = await fetch(`${base}/api/operations/atom-drain`);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    return (await response.json()).auto;
+  }
+  async function until(read, matches) {
+    const deadline = Date.now() + 5500;
+    do {
+      const state = await read();
+      if (matches(state)) return state;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    } while (Date.now() < deadline);
+    assert.fail('Fixture did not reach the expected state');
+  }
+  async function repairStatus(base) {
+    const response = await fetch(`${base}/api/operations/stale-page-repair`);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    const status = await response.json();
+    assert.doesNotMatch(JSON.stringify(status), /private|fake-hermes|dry-run|gbrain-operations/);
+    return status;
+  }
+
+  test('automatic drain requires a strict local POST and stops at fresh zero', async t => {
+    const fixture = await startFixture({ operations: {
+      gbrain_run_doctor: { checks: [{ name: 'extract_atoms_backlog', status: 'ok', details: { backlog: 0 } }] },
+    } });
+    t.after(fixture.stop);
+    const { base } = fixture;
+    assert.equal((await autoStatus(base))?.enabled, false);
+    assert.equal((await setAuto(base, true, { origin: 'http://example.test' })).status, 403);
+    assert.equal((await setAuto(base, true, { body: '{"enabled":true,"enabled":false}' })).status, 400);
+    assert.equal((await setAuto(base, true, { body: '{"enabled":true,"cap":100}' })).status, 400);
+    assert.equal((await setAuto(base, true, { encoding: 'gzip' })).status, 415);
+    assert.equal(fixture.calls.filter(call => call.name === 'gbrain_run_doctor').length, 0);
+    assert.equal((await setAuto(base, true)).status, 200);
+    const stopped = await until(() => autoStatus(base), state => state?.enabled === false && state.backlog === 0);
+    assert.match(stopped.reason, /zero/i);
+    assert.equal(await fixture.submittedArgs(), null);
+  });
+
+  test('automatic extraction runs only the bounded link command when atoms are clear', async t => {
+    const fixture = await startFixture({ drain: { linkBacklog: 4 }, operations: {
+      gbrain_run_doctor: { checks: [{ name: 'extract_atoms_backlog', status: 'ok', details: { backlog: 0 } }] },
+    } });
+    t.after(fixture.stop);
+    assert.equal((await setAuto(fixture.base, true)).status, 200);
+    await until(() => autoStatus(fixture.base), state => state?.enabled === false && state.linkBacklog === 0);
+    assert.deepEqual(await fixture.linkArgs(), ['extract', '--stale', '--source-id', 'brain', '--limit', '25', '--json']);
+    assert.equal(await fixture.submittedArgs(), null);
+    assert.equal(await fixture.repairArgs(), null);
+  });
+
+  test('automatic drain uses the bounded CLI, guards mode changes and leaves queued jobs intact on off', async t => {
+    const fixture = await startFixture({ operations: {
+      gbrain_run_doctor: { checks: [{
+        name: 'extract_atoms_backlog', status: 'warn',
+        details: { backlog: 12, backlog_by_source: [{ source_id: 'brain', backlog: 12 }] },
+      }] },
+    } });
+    t.after(fixture.stop);
+    const { base } = fixture;
+    assert.equal((await setAuto(base, true)).status, 200);
+    await until(() => drainStatus(base), state => state.job?.state === 'queued');
+    assert.equal((await runDrain(base)).status, 409);
+    assert.equal((await runRepair(base)).status, 409);
+    assert.equal((await fetch(`${base}/api/settings/transport`, {
+      method: 'PUT', headers: { Origin: base, 'Content-Type': 'application/json' },
+      body: '{"transport":"stdio"}',
+    })).status, 409);
+    assert.deepEqual(await fixture.submittedArgs(), [
+      'jobs', 'submit', 'extract-atoms-drain', '--params', '{"sourceId":"brain","window":120}',
+      '--queue', 'default', '--max-attempts', '1', '--timeout-ms', '600000', '--max-waiting', '1',
+    ]);
+    assert.equal((await setAuto(base, false)).status, 200);
+    assert.equal((await autoStatus(base)).enabled, false);
+    assert.equal((await drainStatus(base)).job.state, 'queued');
+    assert.equal(fixture.calls.some(call => call.name === 'gbrain_cancel_job'), false);
+  });
+
+  test('Atlas shutdown prevents a submission when the Doctor fixture is still responding', { timeout: 8000 }, async t => {
+    const fixture = await startFixture({ drain: { autoBacklog: true }, operations: {
+      gbrain_run_doctor: { checks: [{
+        name: 'extract_atoms_backlog', status: 'warn',
+        details: { backlog: 12, backlog_by_source: [{ source_id: 'brain', backlog: 12 }] },
+      }] },
+    } });
+    t.after(fixture.stop);
+    assert.equal((await setAuto(fixture.base, true)).status, 200);
+    await until(() => fixture.calls, calls => calls.some(call => call.name === 'gbrain_run_doctor'));
+    await fixture.stopApp();
+    fixture.release.autoBacklog();
+    assert.equal(await fixture.submittedArgs(), null);
+    assert.equal(fixture.calls.some(call => call.name === 'gbrain_get_job_stats'), false);
+  });
+  async function finishedRepair(base) {
+    const deadline = Date.now() + 5000;
+    do {
+      const state = await repairStatus(base);
+      if (state.phase === 'finished') return state;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    } while (Date.now() < deadline);
+    assert.fail('Repair never finished');
+  }
+
+  test('stale page repair runs in the background, rejects duplicates, and refreshes cached operations health', async (t) => {
+    const { base, calls, stop, repairArgs } = await startFixture({ repair: { delayMs: 1000 } });
+    t.after(stop);
+    const health = () => fetch(`${base}/api/health/operations`).then(res => res.json());
+    assert.deepEqual(await repairStatus(base), { configured: true, attempt: 0, phase: 'idle' });
+    assert.deepEqual(calls, []);
+    assert.equal((await health()).pages.stale.count, 3);
+    const results = await Promise.all([runRepair(base), runRepair(base)]);
+    assert.deepEqual(results.map(res => res.status).sort(), [202, 409]);
+    assert.deepEqual(await results.find(res => res.status === 202).json(), { attempt: 1 });
+    assert.deepEqual(await repairStatus(base), { configured: true, attempt: 1, phase: 'running' });
+    assert.equal((await runRepair(base)).status, 409);
+    assert.deepEqual(await finishedRepair(base), {
+      configured: true, attempt: 1, phase: 'finished', process: 'exited', remaining: 0,
+    });
+    assert.equal(calls.filter(call => call.name === 'gbrain_get_health').length, 3);
+    const argv = await repairArgs();
+    assert.ok(argv.includes('--oneshot'));
+    assert.match(argv.at(-1), /gbrain extract --stale --dry-run --json/);
+    assert.equal((await health()).pages.stale.count, 0);
+    assert.equal((await runRepair(base)).status, 409);
+    assert.deepEqual(await repairStatus(base), { configured: true, attempt: 2, phase: 'blocked', reason: 'no-stale' });
+  });
+
+  test('stale page repair rejects origin, body, media type, and encoding violations before preflight', async (t) => {
+    const { base, calls, stop, repairArgs } = await startFixture();
+    t.after(stop);
+    assert.equal((await runRepair(base, { origin: 'https://other.invalid' })).status, 403);
+    assert.equal((await runRepair(base, { site: 'cross-site' })).status, 403);
+    assert.equal((await runRepair(base, { type: 'text/plain' })).status, 415);
+    assert.equal((await runRepair(base, { encoding: 'gzip' })).status, 415);
+    assert.equal((await runRepair(base, { body: ' '.repeat(1025) })).status, 413);
+    for (const body of ['', '[]', 'null', '{"query":"private"}', '{', '{}{}']) {
+      const response = await runRepair(base, { body });
+      assert.equal(response.status, 400);
+      assert.doesNotMatch(await response.text(), /private|query/);
+    }
+    assert.deepEqual(calls, []);
+    assert.equal(await repairArgs(), null);
+  });
+
+  test('a quarantine warning admits repair at zero stale pages only when the drain queue is clear', async (t) => {
+    for (const busy of [false, true]) {
+      const { base, stop, repairArgs } = await startFixture({
+        repair: { before: 0 },
+        operations: { gbrain_quarantine_list: { count: 1, truncated: true, rows: [{ slug: 'fixture/private-flagged' }] } },
+        drain: { jobs: busy ? [{ id: 21, name: 'extract-atoms-drain', status: 'waiting', created_at: '2026-03-01T12:00:00Z' }] : [] },
+      });
+      t.after(stop);
+      const response = await runRepair(base);
+      assert.equal(response.status, busy ? 409 : 202);
+      assert.doesNotMatch(await response.text(), /private-flagged/);
+      if (busy) {
+        assert.equal(await repairArgs(), null);
+      } else {
+        await finishedRepair(base);
+        assert.doesNotMatch((await repairArgs()).at(-1), /private-flagged/);
+      }
+    }
+  });
+
+  test('date-field selection reaches the page and link endpoints and detail includes creation date', async t => {
+    const { base, calls, stop } = await startFixture();
+    t.after(stop);
+    const range = 'start=2026-03-01&end=2026-03-01';
+    const readGraph = async query => (await fetch(`${base}/api/graph?${range}${query}`)).json();
+    const updated = await readGraph('');
+    const created = await readGraph('&dateField=created');
+    assert.deepEqual(updated.pages.map(p => p.slug), [sample.slug]);
+    assert.deepEqual(created.pages.map(p => p.slug), [later.slug]);
+    assert.equal(created.dateField, 'created');
+    const stream = await (await fetch(`${base}/api/graph/links?${range}&dateField=created`)).text();
+    assert.match(stream, /event: done/);
+    assert.deepEqual(calls.filter(c => c.name === 'gbrain_get_links').map(c => c.arguments.slug), [later.slug]);
+    const detail = await (await fetch(`${base}/api/page?slug=${encodeURIComponent(later.slug)}`)).json();
+    assert.equal(detail.page.createdAt, later.created_at);
+    assert.equal(detail.page.updatedAt, later.updated_at);
+  });
+
+  for (const scenario of [
+    { name: 'no stale pages', options: { before: 0 }, status: 409, reason: 'no-stale' },
+    { name: 'unknown stale count', options: { before: null }, status: 503, reason: 'health-unavailable' },
+    { name: 'denied health', operations: { gbrain_get_health: 'denied' }, status: 503, reason: 'health-unavailable' },
+    { name: 'untrusted MCP', options: { trusted: false }, status: 503 },
+    { name: 'CLI opt-out', options: { enabled: false }, status: 503 },
+  ]) {
+    test(`stale page repair fails closed for ${scenario.name}`, async (t) => {
+      const { base, calls, stop, repairArgs } = await startFixture({ repair: scenario.options, operations: scenario.operations });
+      t.after(stop);
+      const response = await runRepair(base);
+      assert.equal(response.status, scenario.status);
+      assert.doesNotMatch(await response.text(), /private|fake-hermes/);
+      assert.equal(await repairArgs(), null);
+      const state = await repairStatus(base);
+      assert.equal(state.configured, Boolean(scenario.reason));
+      assert.equal(state.reason, scenario.reason);
+      assert.deepEqual(calls.map(call => call.name).sort(), scenario.reason
+        ? ['gbrain_get_health', 'gbrain_list_jobs', 'gbrain_quarantine_list'] : []);
+    });
+  }
+
+  for (const scenario of [
+    { name: 'spawn failure', options: { missingCli: true }, outcome: 'spawn-failed', remaining: 3 },
+    { name: 'nonzero exit', options: { exitCode: 8 }, outcome: 'failed', remaining: 0 },
+    { name: 'zero exit with stale pages remaining', options: { remaining: 2 }, outcome: 'exited', remaining: 2 },
+    { name: 'zero exit with unknown readback', options: { remaining: 'private' }, outcome: 'exited', remaining: null },
+  ]) {
+    test(`stale page repair preserves independent process and health evidence for ${scenario.name}`, async (t) => {
+      const { base, calls, stop } = await startFixture({ repair: scenario.options });
+      t.after(stop);
+      assert.equal((await runRepair(base)).status, 202);
+      assert.deepEqual(await finishedRepair(base), {
+        configured: true, attempt: 1, phase: 'finished', process: scenario.outcome, remaining: scenario.remaining,
+      });
+      assert.equal(calls.filter(call => call.name === 'gbrain_get_health').length, 2);
+    });
+  }
+
+  test('atom drain verifies an exact fixed-argv submission and rejects concurrent and later duplicates', async (t) => {
+    const { base, calls, stop, submittedArgs } = await startFixture({ drain: { source: 'fixture-source' } });
+    t.after(stop);
+    const health = () => fetch(`${base}/api/health/operations`).then(res => res.json());
+    assert.equal((await health()).drain.latest.state, 'inactive');
+    const results = await Promise.all([runDrain(base), runDrain(base)]);
+    assert.deepEqual(results.map(res => res.status).sort(), [202, 409]);
+    assert.deepEqual(await results.find(res => res.status === 202).json(), { jobId: 501 });
+    assert.deepEqual(await submittedArgs(), [
+      'jobs', 'submit', 'extract-atoms-drain', '--params', '{"sourceId":"fixture-source","window":120}',
+      '--queue', 'default', '--max-attempts', '1', '--timeout-ms', '600000',
+    ]);
+    assert.deepEqual(calls.filter(call => call.name === 'gbrain_get_job'),
+      [{ name: 'gbrain_get_job', arguments: { id: 501 } }]);
+    assert.equal((await health()).drain.latest.state, 'active');
+    assert.equal((await runDrain(base)).status, 409);
+  });
+
+  test('atom drain refuses a cross-origin, non-JSON, missing, or nonempty body before touching GBrain', async (t) => {
+    const { base, calls, stop, submittedArgs } = await startFixture();
+    t.after(stop);
+    assert.equal((await runDrain(base, { origin: 'https://other.invalid' })).status, 403);
+    assert.equal((await runDrain(base, { site: 'cross-site' })).status, 403);
+    assert.equal((await runDrain(base, { type: 'text/plain' })).status, 415);
+    for (const body of ['', '[]', 'null', '{"sourceId":"private"}', '{']) {
+      const response = await runDrain(base, { body });
+      assert.equal(response.status, 400);
+      assert.doesNotMatch(await response.text(), /private|sourceId/);
+    }
+    assert.deepEqual(calls, []);
+    assert.equal(await submittedArgs(), null);
+  });
+
+  const existing = (id, status, created_at = new Date().toISOString()) =>
+    ({ id, status, name: 'extract-atoms-drain', created_at, data: { sourceId: 'other-source' } });
+
+  test('tracks the exact manual job across reads and caches the terminal outcome', async (t) => {
+    const { base, calls, setManualJob, stop } = await startFixture({
+      drain: { jobs: [existing(777, 'completed', '2020-01-01T00:00:00Z')] },
+    });
+    t.after(stop);
+    const read = () => drainStatus(base);
+    assert.deepEqual(await read(), { job: null, repairLock: 'clear' });
+    const idleCalls = calls.length;
+    assert.deepEqual(await read(), { job: null, repairLock: 'clear' });
+    assert.equal(calls.length, idleCalls);
+    assert.deepEqual(await (await runDrain(base)).json(), { jobId: 501 });
+    assert.deepEqual(await read(), { job: { id: 501, state: 'queued' }, repairLock: 'pending' });
+    setManualJob('active');
+    assert.deepEqual(await until(read, status => status.job?.state === 'running'),
+      { job: { id: 501, state: 'running' }, repairLock: 'pending' });
+    assert.equal((await runRepair(base)).status, 409);
+    setManualJob('completed');
+    const terminal = { job: { id: 501, state: 'completed' }, repairLock: 'clear' };
+    assert.deepEqual(await until(read, status => status.job?.state === 'completed'), terminal);
+    const terminalCalls = calls.length;
+    assert.deepEqual(await Promise.all([read(), read()]), [terminal, terminal]);
+    assert.equal(calls.length, terminalCalls);
+    const jobReads = calls.filter(call => call.name === 'gbrain_get_job');
+    assert.equal(jobReads.length, 3);
+    assert.ok(jobReads.every(call => call.arguments.id === 501));
+    assert.equal((await runRepair(base)).status, 202);
+  });
+
+  for (const [state, upstream, result] of [
+    ['deferred', 'completed', { status: 'skipped', deferred: true, detail: 'private' }],
+    ['dead', 'dead'], ['cancelled', 'cancelled'], ['unavailable', 'active'],
+  ]) {
+    test(`tracks the accepted manual job as ${state}`, async (t) => {
+      const { base, setManualJob, hideManualJob, stop } = await startFixture();
+      t.after(stop);
+      assert.equal((await runDrain(base)).status, 202);
+      setManualJob(upstream, result);
+      if (state === 'unavailable') hideManualJob();
+      const status = await until(() => drainStatus(base), status => status.job?.state === state);
+      assert.deepEqual(status, { job: { id: 501, state }, repairLock: state === 'unavailable' ? 'pending' : 'clear' });
+    });
+  }
+
+  test('atom submission holds the cross-operation slot through readback and ambiguous acceptance uses the fresh queue', async (t) => {
+    const { base, calls, release, repairArgs, stop } = await startFixture({
+      drain: { drainVerification: true, readback: { id: 502 } },
+    });
+    t.after(stop);
+    const submit = runDrain(base);
+    try {
+      await until(() => calls.some(call => call.name === 'gbrain_get_job'), Boolean);
+      assert.deepEqual(await drainStatus(base), { job: null, repairLock: 'submitting' });
+      assert.equal((await runRepair(base)).status, 409);
+    } finally {
+      release.drainVerification();
+    }
+    assert.equal((await submit).status, 502);
+    assert.equal((await runRepair(base)).status, 409);
+    assert.deepEqual(await drainStatus(base), { job: null, repairLock: 'pending' });
+    assert.equal(await repairArgs(), null);
+  });
+
+  test('atom POST loses to stale repair during preflight, execution, and verification', async (t) => {
+    const { base, release, submittedArgs, stop } = await startFixture({
+      repair: { repairPreflight: true, repairVerification: true, delayMs: 1000 },
+    });
+    t.after(stop);
+    const repair = runRepair(base);
+    try {
+      await until(() => repairStatus(base), state => state.phase === 'preflight');
+      assert.equal((await drainStatus(base)).repairLock, 'repairing');
+      assert.equal((await runDrain(base)).status, 409);
+      release.repairPreflight();
+      assert.equal((await repair).status, 202);
+      assert.equal((await runDrain(base)).status, 409);
+      await until(() => repairStatus(base), state => state.phase === 'verifying');
+      assert.equal((await runDrain(base)).status, 409);
+      assert.equal(await submittedArgs(), null);
+    } finally {
+      release.repairPreflight();
+      release.repairVerification();
+    }
+    await finishedRepair(base);
+    assert.equal((await runDrain(base)).status, 202);
+  });
+
+  for (const state of ['waiting', 'active', 'delayed', 'waiting-children', 'paused']) {
+    test(`stale repair POST refuses an external ${state} drain without a manual receipt`, async (t) => {
+      const jobs = [];
+      const { base, repairArgs, stop } = await startFixture({ drain: { jobs } });
+      t.after(stop);
+      assert.equal((await drainStatus(base)).repairLock, 'clear');
+      // The write must ignore the cached clear observation.
+      jobs.push(existing(777, state, '2020-01-01T00:00:00Z'));
+      assert.equal((await runRepair(base)).status, 409);
+      assert.deepEqual(await drainStatus(base), { job: null, repairLock: 'pending' });
+      assert.equal(await repairArgs(), null);
+    });
+  }
+
+  test('stale repair fails closed without full queue visibility', async (t) => {
+    const { base, repairArgs, stop } = await startFixture({ operations: { gbrain_get_job_stats: 'denied' } });
+    t.after(stop);
+    assert.equal((await runRepair(base)).status, 503);
+    assert.deepEqual(await drainStatus(base), { job: null, repairLock: 'unavailable' });
+    assert.equal(await repairArgs(), null);
+  });
+  const cases = [
+    { name: 'daily cap', status: 409, budget: '0.30', jobs: [existing(1, 'completed')] },
+    { name: 'zero daily cap', status: 409, budget: '0' },
+    { name: 'invalid daily cap', status: 503, budget: 'private' },
+    ...['delayed', 'waiting-children', 'paused', 'active', 'waiting'].map(state => ({
+      name: `old ${state} drain`, status: 409,
+      jobs: [existing(1, 'completed'), existing(2, state, '2020-01-01T00:00:00Z')],
+    })),
+    { name: 'incomplete enumeration', status: 503, budget: '100',
+      jobs: Array.from({ length: 100 }, (_, id) => existing(id + 1, 'completed')) },
+    { name: 'denied MCP', status: 503, operations: { gbrain_list_jobs: 'denied' } },
+    { name: 'partial MCP response', status: 503, operations: { gbrain_list_jobs: { truncated: true, jobs: [] } } },
+    { name: 'untrusted MCP override', status: 503, trusted: false },
+    { name: 'CLI opt-out', status: 503, enabled: false },
+  ];
+  for (const scenario of cases) {
+    test(`atom drain fails closed for ${scenario.name}`, async (t) => {
+      const { base, stop, submittedArgs } = await startFixture({
+        operations: scenario.operations, budget: scenario.budget, drain: scenario,
+      });
+      t.after(stop);
+      const response = await runDrain(base);
+      assert.equal(response.status, scenario.status);
+      assert.doesNotMatch(await response.text(), /private|jobId|other-source/);
+      assert.equal(await submittedArgs(), null);
+    });
+  }
+
+  test('atom drain with mismatched readback returns a sanitized uncertain outcome and does not retry', async (t) => {
+    const { base, stop, calls, submittedArgs } = await startFixture({ drain: { readback: { id: 502 } } });
+    t.after(stop);
+    const response = await runDrain(base);
+    assert.equal(response.status, 502);
+    const message = await response.text();
+    assert.match(message, /could not be verified/i);
+    assert.doesNotMatch(message, /private|501|502(?=")|jobId|fixture/);
+    assert.ok(await submittedArgs());
+    assert.equal(calls.filter(call => call.name === 'gbrain_get_job').length, 1);
+    assert.equal((await runDrain(base)).status, 409);
+  });
+
+  test('live backlog endpoint coalesces reads and returns only the page count', async (t) => {
+    const fixture = await startFixture({ operations: {
+      gbrain_run_doctor: { checks: [{ name: 'extract_atoms_backlog', status: 'ok', details: { backlog: 42, private: 'not exposed' } }] },
+    } });
+    t.after(fixture.stop);
+    const responses = await Promise.all([1, 2].map(() => fetch(`${fixture.base}/api/operations/atom-drain/backlog`)));
+    for (const response of responses) {
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+      assert.deepEqual(await response.json(), { backlog: 42 });
+    }
+    assert.deepEqual(fixture.calls.map(call => call.name), ['gbrain_run_doctor']);
+  });
+
+  test('operations coalesce and cache read-only MCP calls while preserving legacy health', async (t) => {
+    const now = new Date();
+    const midnight = `${now.toISOString().slice(0, 10)}T00:00:00.000Z`;
+    const old = '2020-01-01T00:00:00.000Z';
+    const job = { name: 'extract-atoms-drain', created_at: midnight };
+    const operations = {
+      gbrain_get_brain_identity: { engine: 'postgres', version: 'private version' },
+      gbrain_get_health: { stale_pages: 0, missing_embeddings: 2, migrations: { pending: [], partial: [], wedged: [] } },
+      gbrain_get_status_snapshot: { sync: { sources: [
+        { staleness_class: 'fresh', local_path: '/private/path', last_sync_at: now.toISOString() },
+        { staleness_class: 'stale', local_path: '/private/path2', last_sync_at: old },
+        { staleness_class: 'unknown', local_path: '/private/path3', last_sync_at: null },
+        { staleness_class: 'unknown', local_path: null, last_sync_at: null },
+      ], unacknowledged_failures: 0 } },
+      gbrain_run_doctor: { checks: [
+        { name: 'extract_atoms_backlog', status: 'ok', details: { backlog: 9, pack_declares_phase: false } },
+        { name: 'links_extraction_lag', status: 'ok', details: { stale: 0 } },
+        { name: 'schema_version', status: 'ok' },
+        { name: 'schema_pack_active', status: 'warn', message: 'private schema error' },
+      ] },
+      gbrain_get_job_stats: { wedged: true },
+      gbrain_list_jobs: [
+        { ...job, id: 2, status: 'failed', data: { retryRequestId: 'private retry' }, error_text: 'private job error' },
+        { ...job, id: 1, status: 'completed', idempotency_key: 'autopilot-extract-atoms-drain:private-id:2026-03-01',
+          result: { phase: 'extract_atoms', status: 'ok', failure_count: 1, failures: [{ source: 'private slug' }] } },
+        { ...job, id: 3, status: 'active', created_at: old },
+      ],
+      gbrain_quarantine_list: { count: 1, truncated: true, rows: [{ slug: 'private flagged slug' }] },
+    };
+    const { base, calls, stop } = await startFixture({ operations, budget: '' });
+    t.after(stop);
+    async function read() {
+      const response = await fetch(`${base}/api/health/operations`);
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+      return response.json();
+    }
+    const [health, joined] = await Promise.all([read(), read()]);
+    assert.deepEqual(health, joined);
+    assert.deepEqual(await read(), health);
+    assert.deepEqual(calls.map(c => c.name).sort(), Object.keys(operations).sort());
+    assert.deepEqual(calls.find(c => c.name === 'gbrain_list_jobs').arguments, { name: job.name, limit: 100 });
+    assert.deepEqual(calls.find(c => c.name === 'gbrain_quarantine_list').arguments, { include_flagged: true, limit: 1 });
+    assert.equal(health.engine.message, 'PostgreSQL connection confirmed.');
+    assert.equal(health.sync.freshness.state, 'danger');
+    assert.deepEqual(health.sync.freshness.counts, { fresh: 1, stale: 1, unknown: 1 });
+    assert.equal(health.sync.freshness.at, now.toISOString());
+    assert.equal(health.queue.state, 'danger');
+    assert.equal(health.drain.backlog.count, 9);
+    assert.deepEqual(health.drain.budget, { state: 'healthy', message: 'Daily submissions under the documented $2 default cap.', count: 2, cap: 6, lowerBound: false });
+    assert.equal(health.drain.latest.origin, 'Manual retry');
+    assert.equal(health.pages.extractionFailures.count, 1);
+    assert.equal(health.pages.flagged.lowerBound, true);
+    assert.equal(health.pages.embeddings.count, 2);
+    assert.equal(health.schema.checks.state, 'danger');
+    assert.doesNotMatch(JSON.stringify(health), /private/);
+    assert.deepEqual(await (await fetch(`${base}/api/health`)).json(), { connected: true, stats: { page_count: 2 } });
+  });
+
+  test('operations isolate available diagnostics from denied, malformed and incomplete MCP replies', async (t) => {
+    const today = new Date().toISOString();
+    const operations = {
+      gbrain_get_brain_identity: { engine: 'pglite' },
+      gbrain_get_health: { stale_pages: 7, missing_embeddings: '-1', migrations: { error: 'private' } },
+      gbrain_get_status_snapshot: { sync: { sources: [{ staleness_class: 'fresh', local_path: '/private', last_sync_at: '2026-02-30T00:00:00Z' }], unacknowledged_failures: 3 } },
+      gbrain_run_doctor: 'denied',
+      gbrain_get_job_stats: { wedged: false },
+      gbrain_list_jobs: Array.from({ length: 100 }, (_, id) => ({
+        id: id + 1, name: 'extract-atoms-drain', status: 'dead', created_at: today, error_text: 'private failed page',
+      })),
+      gbrain_quarantine_list: { count: 0, truncated: true },
+    };
+    const { base, stop } = await startFixture({ operations, budget: '0.9' });
+    t.after(stop);
+    const health = await (await fetch(`${base}/api/health/operations`)).json();
+    assert.equal(health.sync.freshness.state, 'unknown');
+    assert.equal(health.sync.failures.count, 3);
+    assert.equal(health.queue.state, 'healthy');
+    assert.equal(health.drain.applicability.state, 'inactive');
+    assert.equal(health.drain.budget.cap, 3);
+    assert.equal(health.drain.budget.count, 100);
+    assert.equal(health.drain.budget.lowerBound, true);
+    assert.match(health.drain.budget.message, /operator-supplied/);
+    assert.equal(health.pages.stale.count, 7);
+    assert.equal(health.pages.linkLag.state, 'unknown');
+    assert.equal(health.pages.embeddings.state, 'unknown');
+    assert.equal(health.pages.flagged.state, 'unknown');
+    assert.equal(health.pages.extractionFailures.state, 'unknown');
+    assert.equal(health.schema.migrations.state, 'unknown');
+    assert.doesNotMatch(JSON.stringify(health), /private/);
+  });
+
+  test('graph stream sends each page batch and reuses the listing for links', { timeout: 15000 }, async t => {
+    const extraPages = Array.from({ length: 205 }, (_, i) => ({ ...sample, slug: `stream-${i}` }));
+    const { base, calls, stop } = await startFixture({ extraPages });
+    t.after(stop);
+    const response = await fetch(`${base}/api/graph/stream`, { signal: AbortSignal.timeout(12000) });
+    assert.match(response.headers.get('content-type'), /text\/event-stream/);
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let text = '';
+    while (!text.includes('\n\n')) {
+      const { value, done } = await reader.read();
+      assert.equal(done, false);
+      text += decoder.decode(value, { stream: true });
+    }
+    assert.match(text.split('\n\n')[0], /^event: pages\n/);
+    assert.equal(calls.some(c => c.name === 'gbrain_list_pages' && c.arguments.offset === 200), false);
+    for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+      text += decoder.decode(chunk.value, { stream: true });
+    }
+    text += decoder.decode();
+    const events = text.trim().split('\n\n').map(frame => {
+      const [event, data] = frame.split('\n');
+      return [event.slice(7), JSON.parse(data.slice(6))];
+    });
+    assert.deepEqual(events.filter(([name]) => name === 'pages').map(([, data]) => data.pages.length), [100, 100, 7]);
+    assert.equal(new Set(events.filter(([name]) => name === 'pages').flatMap(([, data]) => data.pages.map(page => page.slug))).size, 207);
+    assert.deepEqual(events.map(([name]) => name), ['pages', 'pages', 'pages', 'pages-done', 'batch', 'batch', 'batch', 'done']);
+    assert.deepEqual(calls.filter(c => c.name === 'gbrain_list_pages').map(c => c.arguments.offset), [0, 100, 200]);
+    assert.equal(calls.filter(c => c.name === 'gbrain_get_links').length, 207);
+  });
+
+  test('filtered graph and stream match, and deletion verifies the exact fixture tombstone', { timeout: 12000 }, async (t) => {
+    const { base, calls, stop } = await startFixture();
+    t.after(stop);
+    const url = `${base}/api/page?slug=${encodeURIComponent(sample.slug)}`;
+    const range = 'start=2026-03-01&end=2026-03-01';
+    const graph = async () => (await fetch(`${base}/api/graph?${range}`)).json();
+    assert.deepEqual((await graph()).pages.map(p => p.slug), [sample.slug]);
+    const stream = await (await fetch(`${base}/api/graph/links?${range}`)).text();
+    assert.match(stream, /event: done/);
+    assert.deepEqual(calls.filter(c => c.name === 'gbrain_get_links').map(c => c.arguments.slug), [sample.slug]);
+    assert.equal((await fetch(`${base}/api/graph?start=2026-02-29`)).status, 400);
+    assert.equal((await fetch(`${base}/api/graph/links?start=2026-03-02&end=2026-03-01`)).status, 400);
+    const detail = await (await fetch(url)).json();
+    assert.equal(detail.revision, sample.revision);
+    const target = { slug: detail.page.slug, sourceId: detail.page.sourceId, revision: detail.revision };
+    const remove = (origin, body = target, site = 'same-origin') => fetch(`${base}/api/page`, {
+      method: 'DELETE', headers: { Origin: origin, 'Content-Type': 'application/json', 'Sec-Fetch-Site': site }, body: JSON.stringify(body),
+    });
+    assert.equal((await remove('https://unrelated.example')).status, 403);
+    assert.equal((await remove(base, target, 'cross-site')).status, 403);
+    assert.equal((await remove(base, { ...target, revision: 'stale' })).status, 409);
+    assert.equal(calls.filter(c => c.name === 'gbrain_delete_page').length, 0);
+    const deletion = await remove(base);
+    assert.equal(deletion.status, 204, await deletion.text());
+    const index = calls.findIndex(c => c.name === 'gbrain_delete_page');
+    const { request_id, ...args } = calls[index].arguments;
+    assert.match(request_id, /^[0-9a-f-]{36}$/);
+    assert.deepEqual(args, { slug: sample.slug, source_id: sample.source_id, expected_revision: sample.revision, purge: false });
+    assert.deepEqual(calls[index + 1], { name: 'gbrain_get_page', arguments: { slug: sample.slug, source_id: sample.source_id, include_deleted: true } });
+    assert.equal((await fetch(url)).status, 404);
+    assert.deepEqual((await graph()).pages, []);
+    assert.equal((await fetch(`${base}/api/page?slug=${encodeURIComponent(later.slug)}`)).status, 200);
+  });
+}

@@ -1,0 +1,280 @@
+import express from 'express';
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { dirname, join } from 'node:path';
+import { createGBrainClient, asPage, asLink, configuredMcpUrl, defaultMcpUrl } from './gbrain.mjs';
+import { loadAllPages, loadAllLinks, parseDateRange } from './graph.mjs';
+import { createSettings } from './settings.mjs';
+import { createAtomDrain } from './atom-drain.mjs';
+import { createDrainInterlock } from './drain-health.mjs';
+import { createStalePageRepair } from './stale-page-repair.mjs';
+import { atlasPerformance } from './performance.mjs';
+import { createLinkExtraction } from './link-extraction.mjs';
+
+const app = express();
+app.disable('x-powered-by');
+app.use(atlasPerformance.middleware.bind(atlasPerformance));
+app.use((_req, res, next) => {
+  res.set('Cache-Control', 'no-store');
+  res.set('X-Content-Type-Options', 'nosniff');
+  res.set('Referrer-Policy', 'no-referrer');
+  res.set('Content-Security-Policy', "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'");
+  next();
+});
+
+function route(fn) {
+  return (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
+}
+
+let settings;
+const brainRoute = fn => route((req, res) => settings.readBrain(brain => fn(req, res, brain)));
+const httpWrite = fn => route((req, res) => settings.writeHttp(
+  () => fn(req, res),
+  (status, error) => res.status(status).json({ error }),
+));
+
+app.get('/api/health', brainRoute(async (_req, res, { call }) => {
+  const stats = await call('get_stats');
+  res.json({ connected: true, stats });
+}));
+
+app.get('/api/health/operations', brainRoute(async (_req, res, { health }) => {
+  res.json(await health());
+}));
+
+app.get('/api/graph', brainRoute(async (req, res, { call }) => {
+  const type = req.query.type;
+  if (type !== undefined && (typeof type !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(type))) return res.status(400).json({ error: 'Invalid type' });
+  const showLinks = req.query.showLinks;
+  if (showLinks !== undefined && showLinks !== 'true' && showLinks !== 'false') return res.status(400).json({ error: 'Invalid showLinks' });
+  const preview = req.query.preview;
+  if (preview !== undefined && preview !== 'true' && preview !== 'false') return res.status(400).json({ error: 'Invalid preview' });
+  const range = parseDateRange(req.query.start, req.query.end, req.query.dateField);
+  if (!range) return res.status(400).json({ error: 'Invalid date range or date field' });
+  const controller = new AbortController();
+  res.once('close', () => { if (!res.writableFinished) controller.abort(); });
+  const { signal } = controller;
+  const pagesDone = atlasPerformance.stage('pages');
+  const pages = await loadAllPages(call, type, { preview: preview === 'true', signal, range });
+  pagesDone();
+  const linksDone = atlasPerformance.stage('links');
+  const { links, linkErrors } = showLinks === 'true' ? await loadAllLinks(call, pages, { signal }) : { links: [], linkErrors: 0 };
+  linksDone();
+  if (signal.aborted) return;
+  res.json({ pages: pages.map(page => {
+    const { content, timeline, ...summary } = asPage(page);
+    return summary;
+  }), links, linkErrors, dateField: range.field });
+}));
+
+app.get('/api/page', brainRoute(async (req, res, { call, mode }) => {
+  const slug = req.query.slug;
+  if (typeof slug !== 'string' || !slug || slug.length > 300) return res.status(400).json({ error: 'Invalid slug' });
+  const [page, outgoing, incoming] = await Promise.all([
+    call('get_page', { slug }), call('get_links', { slug }), call('get_backlinks', { slug }),
+  ]);
+  if (!page || page.error === 'page_not_found') return res.status(404).json({ error: 'Page not found' });
+  if (page.error) throw new Error('GBrain refused the page lookup');
+  const revision = mode === 'http' && page.slug === slug && !page.resolved_slug && page.source_id ? page.revision : null;
+  res.json({ page: asPage(page), revision, outgoing: outgoing.map(asLink), incoming: incoming.map(asLink) });
+}));
+
+function requireLocalWrite(req, res, next) {
+  const host = req.get('host');
+  const site = req.get('sec-fetch-site');
+  if (!/^(127\.0\.0\.1|localhost):\d{1,5}$/.test(host ?? '') || req.get('origin') !== `http://${host}` || (site && site !== 'same-origin')) {
+    return res.status(403).json({ error: 'Write operations require the local Atlas origin' });
+  }
+  if (!req.is('application/json')) return res.status(415).json({ error: 'Expected JSON' });
+  next();
+}
+
+let atomDrain;
+let stalePageRepair;
+let http;
+
+app.get('/api/settings/transport', (_req, res) => res.json(settings.transport()));
+app.get('/api/settings/model', route(async (_req, res) => res.json(await settings.modelSettings())));
+
+const readSetting = express.json({ limit: '1kb', inflate: false });
+function settingValue(req, key) {
+  const body = req.body;
+  return body && Object.keys(body).length === 1 && Object.hasOwn(body, key) ? body[key] : undefined;
+}
+
+app.put('/api/settings/transport', requireLocalWrite, readSetting, route(async (req, res) => {
+  const { status, body } = await settings.switchTransport(settingValue(req, 'transport'));
+  res.status(status).json(body);
+}), operationError('Invalid transport request'));
+
+app.put('/api/settings/model', requireLocalWrite, readSetting, httpWrite(async (req, res) => {
+  const { status, body } = await settings.saveModel(settingValue(req, 'model'));
+  res.status(status).json(body);
+}), operationError('Invalid model request'));
+
+const readOperationBody = express.text({ type: 'application/json', limit: '1kb', inflate: false });
+function requireEmptyObject(req, res, next) {
+  if (typeof req.body !== 'string' || !/^[ \t\r\n]*\{[ \t\r\n]*\}[ \t\r\n]*$/.test(req.body)) {
+    return res.status(400).json({ error: 'Expected an empty JSON object' });
+  }
+  next();
+}
+
+app.get('/api/operations/atom-drain/backlog', brainRoute(async (_req, res, { atomBacklog }) => {
+  res.json({ backlog: await atomBacklog() });
+}));
+
+app.get('/api/operations/atom-drain', route(async (_req, res) => {
+  const useHttp = settings.transport().transport === 'http';
+  const status = useHttp ? await atomDrain.status() : { job: null, repairLock: 'unavailable' };
+  atlasPerformance.queueStatus(useHttp ? status.repairLock : 'read-only');
+  const auto = atomDrain.autoStatus();
+  res.json({ ...status, auto: { ...auto, available: useHttp && auto.available } });
+}));
+app.post('/api/operations/atom-drain', requireLocalWrite, readOperationBody, requireEmptyObject, httpWrite(async (_req, res) => {
+  const { status, body } = await atomDrain();
+  settings.invalidateHealth();
+  res.status(status).json(body);
+}), operationError('Invalid atom extraction request'));
+
+app.post('/api/operations/atom-drain/auto', requireLocalWrite, readOperationBody, httpWrite((req, res) => {
+  const match = typeof req.body === 'string' &&
+    /^[ \t\r\n]*\{[ \t\r\n]*"enabled"[ \t\r\n]*:[ \t\r\n]*(true|false)[ \t\r\n]*\}[ \t\r\n]*$/.exec(req.body);
+  if (!match) return res.status(400).json({ error: 'Expected one boolean enabled setting' });
+  const enabled = match[1] === 'true';
+  if (enabled && settings.modelBusy) return res.status(409).json({ error: 'Wait for the model save to finish.' });
+  const { status, body } = atomDrain.setAuto(enabled);
+  res.status(status).json(body);
+}), operationError('Invalid automatic extraction request'));
+
+app.get('/api/operations/stale-page-repair', (_req, res) => res.json(settings.transport().transport === 'http' ? stalePageRepair.status() : { configured: false, attempt: 0, phase: 'idle' }));
+app.post('/api/operations/stale-page-repair', requireLocalWrite, readOperationBody, requireEmptyObject, httpWrite(async (_req, res) => {
+  if (atomDrain.autoStatus().enabled) {
+    return res.status(409).json({ error: 'Turn off automatic extraction before requesting repair.' });
+  }
+  const { status, body } = await stalePageRepair.start();
+  res.status(status).json(body);
+}), operationError('Invalid page repair request'));
+
+function operationError(message) {
+  return (error, _req, res, _next) => {
+    if (res.destroyed) return;
+    if (error.status === 413) return res.status(413).json({ error: 'Request too large' });
+    if (error.status === 415) return res.status(415).json({ error: 'Unsupported request encoding' });
+    res.status(400).json({ error: message });
+  };
+}
+
+app.delete('/api/page', requireLocalWrite, express.json({ limit: '4kb' }), httpWrite(async (req, res) => {
+  const { call } = http;
+  const { slug, sourceId, revision } = req.body ?? {};
+  if (typeof slug !== 'string' || !slug || slug.length > 300 ||
+    typeof sourceId !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(sourceId) ||
+    typeof revision !== 'string' || !revision || revision.length > 256) {
+    return res.status(400).json({ error: 'Invalid page identity or revision' });
+  }
+  const target = { slug, source_id: sourceId };
+  const matches = page => page?.slug === slug && page.source_id === sourceId && !page.resolved_slug;
+  const before = await call('get_page', target);
+  if (!before || before.error === 'page_not_found') return res.status(404).json({ error: 'Page not found' });
+  if (before.error) throw new Error('GBrain refused the pre-deletion read');
+  if (!matches(before) || before.revision !== revision) return res.status(409).json({ error: 'The page changed. Reopen it before deleting.' });
+  const receipt = await call('delete_page', { ...target, expected_revision: revision, purge: false, request_id: randomUUID() });
+  if (receipt?.error) throw new Error('GBrain refused the deletion');
+  const after = await call('get_page', { ...target, include_deleted: true });
+  if (!matches(after) || !after.deleted_at) throw new Error('GBrain deletion could not be verified');
+  res.sendStatus(204);
+}));
+
+app.get(['/api/graph/links', '/api/graph/stream'], brainRoute(async (req, res, { call }) => {
+  const includePages = req.path === '/api/graph/stream';
+  const type = req.query.type;
+  if (type !== undefined && (typeof type !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(type))) return res.status(400).json({ error: 'Invalid type' });
+  const range = parseDateRange(req.query.start, req.query.end, req.query.dateField);
+  if (!range) return res.status(400).json({ error: 'Invalid date range or date field' });
+  const controller = new AbortController();
+  res.once('close', () => { if (!res.writableFinished) controller.abort(); });
+  const { signal } = controller;
+  res.set({ 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store, no-transform' });
+  res.flushHeaders();
+  const send = (event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  try {
+    const pagesDone = atlasPerformance.stage('pages');
+    const pages = await loadAllPages(call, type, { signal, range, onBatch: includePages ? batch => {
+      send('pages', { pages: batch.map(page => {
+        const { content, timeline, ...summary } = asPage(page);
+        return summary;
+      }) });
+    } : undefined });
+    pagesDone();
+    if (includePages) send('pages-done', { dateField: range.field });
+    const linksDone = atlasPerformance.stage('links');
+    await loadAllLinks(call, pages, { signal, onBatch: batch => send('batch', batch) });
+    linksDone();
+    if (!signal.aborted) send('done', null);
+  } catch (error) {
+    if (signal.aborted) return;
+    console.error('Graph stream failed:', error);
+    send('failed', null);
+  }
+  if (!signal.aborted) res.end();
+}));
+
+app.get('/api/search', brainRoute(async (req, res, { call }) => {
+  const query = req.query.q;
+  if (typeof query !== 'string' || !query.trim() || query.length > 200) return res.status(400).json({ error: 'Invalid search query' });
+  const results = await call('search', { query: query.trim(), limit: 50, snippet_chars: 180 });
+  if (!Array.isArray(results)) throw new Error('Invalid GBrain search response');
+  res.json({ results });
+}));
+
+const root = dirname(fileURLToPath(import.meta.url));
+const browser = join(root, '..', 'dist', 'gbrain-atlas', 'browser');
+app.use(express.static(browser, { index: false }));
+app.get('/{*path}', (_req, res) => res.sendFile(join(browser, 'index.html')));
+app.use((error, _req, res, _next) => {
+  if (res.destroyed) return;
+  if (error.type === 'entity.parse.failed') return res.status(400).json({ error: 'Invalid JSON' });
+  if (error.type === 'entity.too.large') return res.status(413).json({ error: 'Request too large' });
+  console.error('API error:', error);
+  res.status(502).json({ error: 'GBrain request failed. Check that the local GBrain MCP service is available.' });
+});
+
+export function startAtlas({ trustedOperationsMcpUrl = defaultMcpUrl, stdio, executeModel } = {}) {
+  const url = configuredMcpUrl();
+  const trustedMcp = /^http:\/\/127\.0\.0\.1:\d{1,5}\/mcp$/.test(trustedOperationsMcpUrl) &&
+    url === trustedOperationsMcpUrl;
+  const interlock = createDrainInterlock();
+  const autoDrainEnabled = () => atomDrain.autoStatus().enabled;
+  http = createGBrainClient({ url, trustedMcpUrl: trustedMcp ? trustedOperationsMcpUrl : undefined });
+  settings = createSettings({
+    http, budget: process.env.ATLAS_DRAIN_DAILY_USD,
+    maintenanceBusy: () => Boolean(interlock.owner), autoDrainEnabled,
+    stdio, executeModel, trustedMcp,
+  });
+  atomDrain = createAtomDrain(http.call, {
+    cli: process.env.ATLAS_GBRAIN_CLI,
+    sourceId: process.env.ATLAS_DRAIN_SOURCE_ID,
+    links: createLinkExtraction(process.env.ATLAS_GBRAIN_CLI, process.env.ATLAS_DRAIN_SOURCE_ID),
+    budget: process.env.ATLAS_DRAIN_DAILY_USD,
+    trustedMcp, interlock, invalidateHealth: settings.invalidateHealth,
+  });
+  stalePageRepair = createStalePageRepair(http.call, {
+    cli: process.env.ATLAS_HERMES_CLI,
+    home: process.env.ATLAS_HERMES_HOME,
+    trustedMcp, interlock,
+    invalidateHealth: settings.invalidateHealth,
+  });
+  const host = '127.0.0.1';
+  const port = Number(process.env.PORT || 4318);
+  const server = app.listen(port, host, () => console.log(`GBrain Atlas: http://${host}:${server.address().port}`));
+  let stopping = false;
+  for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => {
+    if (stopping) return;
+    stopping = true;
+    server.close();
+    Promise.all([atomDrain.stop(), stalePageRepair.stop()]).then(settings.close).finally(() => process.exit(0));
+  });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) startAtlas();
