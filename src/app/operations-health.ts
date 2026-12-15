@@ -54,7 +54,7 @@ export interface AutoAtomDrainStatus {
   backlog: number | null;
   atomBacklog: number | null;
   linkBacklog: number | null;
-  operation: 'atoms' | 'links' | null;
+  operation: 'atoms' | 'links' | 'verifying' | null;
   reason: string | null;
 }
 
@@ -125,6 +125,7 @@ export class OperationsHealth {
   });
   readonly drainMessage = computed(() => {
     if (this.autoDrain()?.operation === 'links') return 'Link extraction is running.';
+    if (this.autoDrain()?.operation === 'verifying') return 'Waiting for GBrain to confirm the atom job. No new job will be submitted while waiting.';
     if (this.drain()?.repairLock === 'submitting') return 'Requesting atom extraction…';
     const job = this.drainJob();
     if (job) return `Job #${job.id} · ${drainJobMessage[job.state]}.`;

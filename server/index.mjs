@@ -13,6 +13,9 @@ import { createLinkExtraction } from './link-extraction.mjs';
 import { editableMarkdown, exactPage, malformedReport, markdownChange, validSlug, validSource } from './malformed-pages.mjs';
 import { listTrash, matchesPage, pageHistory } from './page-recovery.mjs';
 
+import { rankHubs, traverse, validGraphSlug } from './connections.mjs';
+import { createProjectDiscovery } from './project-discovery.mjs';
+
 const app = express();
 app.disable('x-powered-by');
 app.use(atlasPerformance.middleware.bind(atlasPerformance));
@@ -69,10 +72,62 @@ app.get('/api/graph', brainRoute(async (req, res, { call }) => {
   }), links, linkErrors, dateField: range.field });
 }));
 
+app.get('/api/graph/ranked-hubs', brainRoute(async (req, res, { call }) => {
+  const { type } = req.query;
+  if (type !== undefined && (typeof type !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(type))) {
+    return res.status(400).json({ error: 'Invalid hub type.' });
+  }
+  try { res.json(await rankHubs(call, type)); }
+  catch { res.status(502).json({ error: 'GBrain ranked hubs or coverage are unavailable.' }); }
+}));
+
+app.get(['/api/page/connections', '/api/page/connections/stream'], brainRoute(async (req, res, { call }) => {
+  const { slug, sourceId, depth = '1', direction = 'both', mode = 'connected', linkType } = req.query;
+  const levels = depth === 'all' ? Infinity : Number(depth);
+  if (!validGraphSlug(slug) || !validSource(sourceId) ||
+      (depth !== 'all' && (typeof depth !== 'string' || !/^\d+$/.test(depth) || !Number.isSafeInteger(levels) || levels < 1)) ||
+      !['incoming', 'outgoing', 'both'].includes(direction) || !['connected', 'descendants'].includes(mode) ||
+      (linkType !== undefined && (typeof linkType !== 'string' || linkType.length > 128))) {
+    return res.status(400).json({ error: 'Invalid traversal scope.' });
+  }
+  const controller = new AbortController();
+  res.once('close', () => { if (!res.writableFinished) controller.abort(); });
+  const streaming = req.path.endsWith('/stream');
+  const deadline = AbortSignal.timeout(10 * 60_000);
+  const signal = AbortSignal.any([controller.signal, deadline]);
+  const send = (event, data) => {
+    if (!controller.signal.aborted) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  };
+  let heartbeat;
+  if (streaming) {
+    res.set({ 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store, no-transform' });
+    res.flushHeaders();
+    send('progress', null);
+    heartbeat = setInterval(() => send('progress', null), 10_000).unref();
+  }
+  try {
+    const result = await traverse(call, { slug, source_id: sourceId }, {
+      depth: mode === 'descendants' ? Infinity : levels, direction, linkType,
+      descendants: mode === 'descendants', signal, onBatch: streaming ? nodes => send('batch', { nodes }) : undefined,
+    });
+    if (streaming) send('done', { count: result.nodes.length });
+    else if (!controller.signal.aborted) res.json(result);
+  } catch (cause) {
+    const timedOut = deadline.aborted || /timed?\s*out|timeout/i.test(cause?.message ?? '');
+    const error = timedOut ? 'GBrain took too long to finish loading connections.' : 'The traversal could not be completed for this scope.';
+    if (streaming) send('failed', { error });
+    else if (!controller.signal.aborted) res.status(timedOut ? 504 : 502).json({ error });
+  } finally {
+    clearInterval(heartbeat);
+    controller.abort();
+    if (streaming && !res.destroyed) res.end();
+  }
+}));
+
 app.get('/api/page', brainRoute(async (req, res, { call, mode }) => {
   const { slug, sourceId } = req.query;
   if (typeof slug !== 'string' || !slug || slug.length > 300) return res.status(400).json({ error: 'Invalid slug' });
-  if (sourceId !== undefined && (!validSource(sourceId) || !validSlug(slug))) return res.status(400).json({ error: 'Invalid page identity' });
+  if (sourceId !== undefined && (!validSource(sourceId) || !validGraphSlug(slug))) return res.status(400).json({ error: 'Invalid page identity' });
   const target = sourceId === undefined ? { slug } : { slug, source_id: sourceId };
   const [page, outgoing, incoming] = await Promise.all([
     call('get_page', target), call('get_links', target), call('get_backlinks', target),
@@ -130,6 +185,7 @@ function requireLocalWrite(req, res, next) {
 let atomDrain;
 let stalePageRepair;
 let http;
+let discovery;
 
 app.get('/api/settings/transport', (_req, res) => res.json(settings.transport()));
 app.get('/api/settings/model', route(async (_req, res) => res.json(await settings.modelSettings())));
@@ -141,7 +197,9 @@ function settingValue(req, key) {
 }
 
 app.put('/api/settings/transport', requireLocalWrite, readSetting, route(async (req, res) => {
+  const before = settings.transport().transport;
   const { status, body } = await settings.switchTransport(settingValue(req, 'transport'));
+  if (status === 200 && body.transport !== before) discovery.invalidate();
   res.status(status).json(body);
 }), operationError('Invalid transport request'));
 
@@ -149,6 +207,30 @@ app.put('/api/settings/model', requireLocalWrite, readSetting, httpWrite(async (
   const { status, body } = await settings.saveModel(settingValue(req, 'model'));
   res.status(status).json(body);
 }), operationError('Invalid model request'));
+
+app.get('/api/project-discovery', (req, res) => {
+  const offset = req.query.offset ?? '0';
+  if (typeof offset !== 'string' || !/^\d{1,5}$/.test(offset)) return res.status(400).json({ error: 'Invalid candidate offset.' });
+  const result = discovery.status(Number(offset));
+  if (!result) return res.status(404).json({ error: 'No active discovery collection.' });
+  res.json(result);
+});
+
+app.post('/api/project-discovery', requireLocalWrite, readSetting, httpWrite(async (req, res) => {
+  const auto = settingValue(req, 'auto');
+  if (typeof auto !== 'boolean') return res.status(400).json({ error: 'Choose review or automatic linking.' });
+  const work = discovery.start(http.call, auto);
+  if (!work) return res.status(409).json({ error: 'A discovery scan or link review is already running.' });
+  res.status(202).json(discovery.status(0));
+  await work;
+}), operationError('Invalid discovery request'));
+
+app.post('/api/project-discovery/link', requireLocalWrite, readSetting, httpWrite(async (req, res) => {
+  const id = settingValue(req, 'id');
+  if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id)) return res.status(400).json({ error: 'Invalid candidate ID.' });
+  const { status, body } = await discovery.review(http.call, id);
+  res.status(status).json(body);
+}), operationError('Invalid candidate request'));
 
 const readOperationBody = express.text({ type: 'application/json', limit: '1kb', inflate: false });
 function requireEmptyObject(req, res, next) {
@@ -327,6 +409,7 @@ app.use((error, _req, res, _next) => {
 });
 
 export function startAtlas({ trustedOperationsMcpUrl = defaultMcpUrl, stdio, executeModel } = {}) {
+  discovery = createProjectDiscovery();
   const url = configuredMcpUrl();
   const trustedMcp = /^http:\/\/127\.0\.0\.1:\d{1,5}\/mcp$/.test(trustedOperationsMcpUrl) &&
     url === trustedOperationsMcpUrl;

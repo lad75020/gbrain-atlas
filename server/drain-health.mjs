@@ -1,6 +1,7 @@
 import { check, complete, count, timestamp, unknown, utcMidnight, withDeadline } from './health-values.mjs';
 
 export const drainName = 'extract-atoms-drain';
+export const atlasAutoDrainKeyPrefix = 'atlas-atom-';
 export const pendingDrainStates = ['waiting', 'active', 'delayed', 'waiting-children', 'paused'];
 const defaultBudget = 2;
 const jobStates = {
@@ -108,9 +109,10 @@ function latestJob(jobs) {
   if (!jobs.length) return check('inactive', 'No drain submissions returned.');
   const { job, time } = jobs[0];
   const retryId = job.data?.retryRequestId;
-  const origin = typeof retryId === 'string' && retryId.trim() ? 'Manual retry'
-    : typeof job.idempotency_key === 'string' && /^autopilot-extract-atoms-drain:.+:\d{4}-\d{2}-\d{2}$/.test(job.idempotency_key)
-      ? 'Automatic' : 'Unknown';
+  const key = job.idempotency_key;
+  const automatic = typeof key === 'string' && (/^autopilot-extract-atoms-drain:.+:\d{4}-\d{2}-\d{2}$/.test(key) ||
+    (key.startsWith(atlasAutoDrainKeyPrefix) && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(key.slice(atlasAutoDrainKeyPrefix.length))));
+  const origin = typeof retryId === 'string' && retryId.trim() ? 'Manual retry' : automatic ? 'Automatic' : 'Unknown';
   const facts = { at: new Date(time).toISOString(), origin };
   if (!knownDrainState(job.status)) {
     return check('unknown', 'Latest drain state unavailable.', facts);

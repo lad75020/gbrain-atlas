@@ -21,31 +21,40 @@ export function nativeTransport() {
 }
 
 const stdioReads = new Set([
-  'get_stats', 'list_pages', 'get_page', 'get_links', 'get_backlinks', 'search',
+  'get_stats', 'list_pages', 'get_page', 'get_links', 'get_backlinks', 'search', 'query', 'rank_entities',
   'get_brain_identity', 'get_health', 'get_status_snapshot', 'run_doctor',
   'get_job_stats', 'list_jobs', 'quarantine_list',
 ]);
 
 function decode(result, native, name) {
   if (result.isError) throw new Error(result.content?.map((item) => item.text).join('\n') || 'GBrain returned an error');
-  if (result.structuredContent != null) return result.structuredContent.result ?? result.structuredContent;
-  const blocks = result.content?.filter(item => item.type === 'text');
-  if (name === 'search') {
-    // GBrain sends ranked rows in the first block and diagnostics in later blocks.
-    let rows;
-    try { rows = JSON.parse(blocks?.[0]?.text); }
-    catch { throw new Error('Invalid GBrain search response'); }
-    if (!Array.isArray(rows)) throw new Error('Invalid GBrain search response');
+  const structured = result.structuredContent;
+  const blocks = result.content?.filter(item => item.type === 'text') ?? [];
+  const notices = result._meta?.gbrain_notices ?? structured?.gbrain_notices ?? [];
+  const listing = ['list_pages', 'list_jobs', 'get_versions', 'get_links', 'get_backlinks'].includes(name);
+  if (name === 'query' || name === 'search') {
+    // Ranked rows are the first JSON block. Keep diagnostics for coverage decisions.
+    const rows = structured?.result ?? structured ?? JSON.parse(blocks[0]?.text);
+    if (!Array.isArray(rows)) throw new Error('Invalid GBrain ranked response');
+    if (name === 'search') return rows;
+    return { rows, diagnostics: blocks.slice(1).map(block => block.text), notices };
+  }
+  if (listing && notices.some(notice => notice.code === 'listing_truncated')) {
+    if (!structured && (blocks.length !== 2 ||
+        !/^\[(?:gbrain notice listing_truncated|truncated) kind=info\]\r?\n/.test(blocks[1].text))) {
+      throw new Error('Invalid GBrain listing notice');
+    }
+    const rows = structured?.result ?? structured ?? JSON.parse(blocks[0]?.text);
+    if (!Array.isArray(rows)) throw new Error('Invalid GBrain listing');
+    Object.defineProperty(rows, 'notices', { value: notices });
     return rows;
   }
-  if ((name === 'list_pages' || name === 'list_jobs' || name === 'get_versions') && blocks?.length === 2 &&
-      result._meta?.gbrain_notices?.length === 1 &&
-      result._meta.gbrain_notices[0]?.code === 'listing_truncated' &&
-      result._meta.gbrain_notices[0]?.kind === 'info' &&
-      /^\[(?:gbrain notice listing_truncated|truncated) kind=info\]\r?\n/.test(blocks[1].text)) {
-    const rows = JSON.parse(blocks[0].text);
-    if (!Array.isArray(rows)) throw new Error('Invalid GBrain listing');
-    return rows;
+  if (structured != null) return structured.result ?? structured;
+  if (name === 'rank_entities' && blocks.length > 1 &&
+      blocks.slice(1).every(block => /^\[gbrain degraded: link_coverage_behind\]/.test(block.text))) {
+    const ranked = JSON.parse(blocks[0].text);
+    if (ranked?.coverage?.state !== 'behind') throw new Error('Ranked hub coverage does not match the diagnostic');
+    return ranked;
   }
   const text = native ? blocks?.[0]?.text : blocks?.map(item => item.text).join('\n');
   if (!text) throw new Error('GBrain returned an empty response');
@@ -77,7 +86,7 @@ export function createGBrainClient({ url, trustedMcpUrl, stdio } = {}) {
   }
 
   return {
-    async call(name, args = {}, { signal, timeout = 45000 } = {}) {
+    async call(name, args = {}, { signal, strict = false, timeout = 45000 } = {}) {
       if (stdio && !stdioReads.has(name)) throw new Error('Tool unavailable over Atlas stdio');
       const timing = atlasPerformance.mcp(stdio ? 'stdio' : 'http', name);
       let phase = 'connect', started = performance.now();
@@ -107,9 +116,10 @@ export function createGBrainClient({ url, trustedMcpUrl, stdio } = {}) {
         rpcMs = performance.now() - started;
         phase = 'decode';
         started = performance.now();
-        if (signal && [result, result._meta, result.structuredContent, ...(result.content ?? []).map(item => item._meta)].some(value =>
+        if ((signal || strict) && [result, result._meta, result.structuredContent, ...(result.content ?? []).map(item => item._meta)].some(value =>
           value?.truncated === true || value?.has_more === true)) {
           outcome = 'incomplete';
+          if (strict) throw new Error('Incomplete GBrain response');
           return null;
         }
         const value = decode(result, Boolean(stdio), name);

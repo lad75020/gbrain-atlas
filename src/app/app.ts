@@ -8,8 +8,9 @@ import { Settings } from './settings';
 import { PageRecovery } from './page-recovery';
 import { arrangeGraph } from './graph-layout';
 import { arrangeHubOverview } from './hub-layout';
+import { historyTarget, recordPage, replayPage, type InspectorHistory } from './inspector-history';
 import { createNodeColors } from './node-colors';
-import { DateField, Detail, Graph, Link, MalformedReport, PageTarget, SearchResult, UpdateRange } from './models';
+import type { ConnectionNode, DateField, Detail, DiscoveryScan, Graph, Link, MalformedReport, PageTarget, RankedHubs, SearchResult, UpdateRange } from './models';
 
 type ThemePreference = 'system' | 'dark' | 'light';
 const THEME_KEY = 'gbrain-atlas-theme';
@@ -32,6 +33,31 @@ function savedTheme(): ThemePreference {
 })
 export class App implements OnInit {
   private readonly api = inject(BrainApi);
+  readonly connectionMode = signal('connected');
+  readonly connectionDepth = signal('1');
+  readonly connectionDirection = signal('both');
+  readonly connectionFilter = signal('any');
+  readonly connectionType = signal('');
+  readonly connections = signal<ConnectionNode[] | null>(null);
+  readonly connectionOffset = signal(0);
+  readonly previousConnections = (offset: number) => Math.max(0, offset - 50);
+  readonly nextConnections = (offset: number) => offset + 50;
+  readonly connectionBusy = signal(false);
+  readonly connectionError = signal('');
+  private connectionRequest?: Subscription;
+
+  readonly showRanked = signal(false);
+  readonly ranked = signal<RankedHubs | null>(null);
+  readonly rankedError = signal('');
+  readonly rankedScope = signal('project');
+  private rankedRequest?: Subscription;
+
+  readonly discoveryScan = signal<DiscoveryScan | null>(null);
+  readonly discoveryError = signal('');
+  readonly discoveryBusy = signal(false);
+  readonly autoDiscovery = signal(false);
+  private discoveryRequest?: Subscription;
+  private discoveryTimer?: ReturnType<typeof setTimeout>;
   private readonly nodeColors = createNodeColors();
   private readonly systemDark = window.matchMedia('(prefers-color-scheme: dark)');
   readonly theme = signal<ThemePreference>(savedTheme());
@@ -57,6 +83,15 @@ export class App implements OnInit {
   readonly draft = signal<string | null>(null);
   readonly editBusy = signal(false);
   readonly editError = signal('');
+  private readonly history = signal<InspectorHistory>({ entries: [], cursor: -1 });
+  private readonly historyCurrentDeleted = signal(false);
+  readonly historyError = signal('');
+  private readonly historyBusy = computed(() => this.detailLoading() || this.editBusy() || this.deleting() || this.draft() !== null);
+  private readonly restoreHistoryCurrent = computed(() => !this.detail() && !this.historyCurrentDeleted());
+  private readonly backTarget = computed(() => historyTarget(this.history(), -1, this.restoreHistoryCurrent()));
+  private readonly forwardTarget = computed(() => historyTarget(this.history(), 1, false));
+  readonly canGoBack = computed(() => !this.historyBusy() && !!this.backTarget());
+  readonly canGoForward = computed(() => !this.historyBusy() && !!this.forwardTarget());
   private reportRequest?: Subscription;
   private editRequest?: Subscription;
   readonly notice = signal('');
@@ -121,6 +156,9 @@ export class App implements OnInit {
       this.searchRequest?.unsubscribe();
       this.reportRequest?.unsubscribe();
       this.editRequest?.unsubscribe();
+      this.connectionRequest?.unsubscribe();
+      this.rankedRequest?.unsubscribe();
+      this.closeDiscovery();
     });
   }
 
@@ -136,6 +174,11 @@ export class App implements OnInit {
   ngOnInit() { this.load(); }
 
   transportChanged() {
+    this.closeDiscovery();
+    this.discoveryScan.set(null);
+    this.discoveryError.set('');
+    this.rankedRequest?.unsubscribe();
+    this.showRanked.set(false);
     this.healthVersion.update(version => version + 1);
     this.clearSelection();
     this.searchRequest?.unsubscribe();
@@ -237,11 +280,12 @@ export class App implements OnInit {
   }
 
   private clearSelection() {
+    this.clearConnections();
     this.detailRequest?.unsubscribe();
     this.resetEditor();
     this.reviewing.set(null);
     this.selected.set(null); this.detail.set(null); this.detailLoading.set(false);
-    this.focused.set(false); this.deleteError.set('');
+    this.focused.set(false); this.deleteError.set(''); this.historyError.set('');
   }
 
   openMalformed(dialog: HTMLDialogElement) {
@@ -258,7 +302,7 @@ export class App implements OnInit {
   reviewPage(dialog: HTMLDialogElement, target: PageTarget) {
     if (this.editBusy() || this.deleting()) return;
     dialog.close();
-    this.select(target.slug, target.sourceId);
+    this.select(target.slug, target.sourceId, true);
   }
 
   private resetEditor() {
@@ -287,7 +331,7 @@ export class App implements OnInit {
         this.editBusy.set(false);
         if (this.reviewing() !== target) return;
         this.notice.set('Page saved. The extraction report is historical and was not rerun.');
-        this.select(target.slug, target.sourceId);
+        this.select(target.slug, target.sourceId, true);
       },
       error: response => {
         this.editBusy.set(false);
@@ -297,18 +341,55 @@ export class App implements OnInit {
     });
   }
 
-  select(slug: string, sourceId?: string) {
+  select(slug: string, sourceId?: string, forReview = false) {
+    this.loadDetail(slug, sourceId, forReview);
+  }
+
+  navigateHistory(direction: -1 | 1) {
+    if (this.historyBusy()) return;
+    const target = direction === -1 ? this.backTarget() : this.forwardTarget();
+    if (target) this.loadDetail(target.page.slug, target.page.sourceId, false, target.cursor);
+  }
+
+  private loadDetail(slug: string, sourceId: string | undefined, forReview: boolean, replayCursor?: number) {
     if (this.editBusy() || this.deleting()) return;
     this.detailRequest?.unsubscribe();
+    this.clearConnections();
+    this.connectionMode.set('connected');
     this.resetEditor();
-    this.reviewing.set(sourceId === undefined ? null : { slug, sourceId });
     this.deleteError.set('');
-    this.selected.set(slug); this.detailLoading.set(true);
+    this.historyError.set('');
+    if (replayCursor === undefined) {
+      this.reviewing.set(forReview && sourceId !== undefined ? { slug, sourceId } : null);
+      this.selected.set(slug);
+    }
+    this.detailLoading.set(true);
+    const historyLoadFailed = () => {
+      this.detailLoading.set(false);
+      this.historyError.set('Could not load this page from history.');
+    };
     this.detailRequest = this.api.detail(slug, sourceId).subscribe({
       next: detail => {
+        const page = { slug: detail.page.slug, sourceId: detail.page.sourceId };
+        const history = this.history();
+        const nextHistory = replayCursor === undefined ? recordPage(history, page) : replayPage(history, replayCursor, page);
+        if (!nextHistory) {
+          historyLoadFailed();
+          return;
+        }
+        if (replayCursor !== undefined) this.reviewing.set(null);
+        this.selected.set(page.slug);
         this.detail.set(detail); this.detailLoading.set(false);
+        this.history.set(nextHistory);
+        this.historyCurrentDeleted.set(false);
       },
-      error: () => { this.detail.set(null); this.detailLoading.set(false); this.error.set('Could not load this page.'); },
+      error: () => {
+        if (replayCursor !== undefined) {
+          historyLoadFailed();
+          return;
+        }
+        this.detail.set(null); this.detailLoading.set(false); this.error.set('Could not load this page.');
+      },
     });
   }
 
@@ -327,6 +408,7 @@ export class App implements OnInit {
     this.api.deletePage(slug, sourceId, item.revision).subscribe({
       next: () => {
         this.deleting.set(false);
+        this.historyCurrentDeleted.set(true);
         if (this.selected() === slug) this.clearSelection();
         this.graphRequest?.unsubscribe(); this.linkRequest?.unsubscribe();
         this.graph.update(graph => ({ ...graph, pages: graph.pages.filter(p => p.slug !== slug || p.sourceId !== sourceId), links: graph.links.filter(l => l.from !== slug && l.to !== slug) }));
@@ -379,7 +461,111 @@ export class App implements OnInit {
     if (this.type() !== 'All pages' || this.startDate() || this.endDate()) { this.type.set('All pages'); this.clearDates(); }
   }
   focus() { if (this.selected()) { this.focused.set(true); this.scale.set(1); } }
-  selectKey(event: KeyboardEvent, slug: string) { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); this.select(slug); } }
+  selectKey(event: KeyboardEvent, slug: string, sourceId: string) { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); this.select(slug, sourceId); } }
   typeColor(type: string): string { return this.nodeColors.get(type); }
-  related(link: Link) { return link.from === this.selected() ? link.to : link.from; }
+  clearConnections() {
+    this.connectionRequest?.unsubscribe();
+    this.connectionBusy.set(false);
+    this.connections.set(null);
+    this.connectionError.set('');
+    this.connectionOffset.set(0);
+  }
+
+  loadConnections(target: PageTarget) {
+    this.clearConnections();
+    const options: Record<string, string> = {
+      mode: this.connectionMode(), direction: this.connectionDirection(), depth: this.connectionDepth(),
+    };
+    if (this.connectionFilter() === 'untyped') options['linkType'] = '';
+    if (this.connectionFilter() === 'exact') options['linkType'] = this.connectionType().trim();
+    this.connectionBusy.set(true);
+    this.connectionRequest = this.api.connections(target, options).subscribe({
+      next: nodes => { if (nodes.length) this.connections.update(current => [...(current ?? []), ...nodes]); },
+      complete: () => { this.connections.update(current => current ?? []); this.connectionBusy.set(false); },
+      error: response => {
+        const message = response.message ?? 'Connections could not be loaded.';
+        this.connectionError.set(this.connections()?.length ? `${message} The pages below are a partial result.` : message);
+        this.connectionBusy.set(false);
+      },
+    });
+  }
+
+  toggleRanked() {
+    this.rankedRequest?.unsubscribe();
+    this.showRanked.update(show => !show);
+    if (!this.showRanked()) return;
+    this.ranked.set(null);
+    this.rankedError.set('');
+    this.rankedScope.set(this.type() === 'All pages' ? 'project' : this.type());
+    this.rankedRequest = this.api.rankedHubs(this.rankedScope()).subscribe({
+      next: result => this.ranked.set(result),
+      error: () => this.rankedError.set('Server-ranked hubs or coverage are unavailable.'),
+    });
+  }
+
+  openDiscovery(dialog: HTMLDialogElement) {
+    if (dialog.open) return;
+    dialog.showModal();
+    this.discoveryError.set('');
+    this.loadDiscovery(dialog, 0);
+  }
+
+  closeDiscovery() {
+    clearTimeout(this.discoveryTimer);
+    this.discoveryRequest?.unsubscribe();
+    this.discoveryBusy.set(false);
+  }
+
+  private showDiscovery(dialog: HTMLDialogElement, result: DiscoveryScan) {
+    this.discoveryScan.set(result);
+    this.discoveryBusy.set(false);
+    if (dialog.open && result.state === 'running') {
+      this.discoveryTimer = setTimeout(() => this.loadDiscovery(dialog, 0), 750);
+    }
+  }
+
+  loadDiscovery(dialog: HTMLDialogElement, offset: number) {
+    this.discoveryRequest?.unsubscribe();
+    this.discoveryRequest = this.api.discovery(offset).subscribe({
+      next: result => this.showDiscovery(dialog, result),
+      error: response => {
+        this.discoveryScan.set(null);
+        if (response.status !== 404) this.discoveryError.set('Could not read discovery progress.');
+      },
+    });
+  }
+
+  startDiscovery(dialog: HTMLDialogElement) {
+    if (this.discoveryBusy() || this.discoveryScan()?.state === 'running') return;
+    this.discoveryRequest?.unsubscribe();
+    this.discoveryBusy.set(true);
+    this.discoveryError.set('');
+    this.discoveryRequest = this.api.startDiscovery(this.autoDiscovery()).subscribe({
+      next: result => this.showDiscovery(dialog, result),
+      error: response => {
+        this.discoveryBusy.set(false);
+        this.discoveryError.set(response.error?.error ?? 'Could not start discovery.');
+        if (response.status === 409) this.loadDiscovery(dialog, 0);
+      },
+    });
+  }
+
+  linkCandidate(id: string) {
+    if (this.discoveryBusy()) return;
+    this.discoveryRequest?.unsubscribe();
+    this.discoveryBusy.set(true);
+    this.discoveryError.set('');
+    this.discoveryRequest = this.api.linkCandidate(id).subscribe({
+      next: candidate => {
+        this.discoveryScan.update(scan => scan && ({
+          ...scan, candidates: scan.candidates.map(item => item.id === id ? candidate : item),
+        }));
+        this.discoveryBusy.set(false);
+      },
+      error: response => {
+        this.discoveryError.set(response.error?.error ?? 'Could not verify the review action.');
+        this.discoveryBusy.set(false);
+      },
+    });
+  }
 }

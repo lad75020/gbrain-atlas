@@ -37,15 +37,18 @@ function fixture(options = {}) {
     schedule: fn => { timers.add(fn); return fn; }, cancel: fn => timers.delete(fn),
     execute: async (file, args, opts) => {
       assert.equal(file, '/fixture/gbrain');
-      assert.deepEqual(args, ['jobs', 'submit', 'extract-atoms-drain', '--params', '{"sourceId":"brain","window":120}',
+      assert.deepEqual(args.slice(0, 13), ['jobs', 'submit', 'extract-atoms-drain', '--params', '{"sourceId":"brain","window":120}',
         '--queue', 'default', '--max-attempts', '1', '--timeout-ms', '600000', '--max-waiting', '1']);
+      assert.equal(args[13], '--idempotency-key');
       assert.equal(opts.shell, false);
       const job = {
         id: submissions.length + 1, name: 'extract-atoms-drain', queue: 'default',
         status: 'waiting', created_at: new Date(time).toISOString(),
-        data: { sourceId: 'brain', window: 120 }, max_attempts: 1, timeout_ms: 600000,
+        data: { sourceId: 'brain', window: 120, __submitter: 'cli:jobs' }, max_attempts: 1, timeout_ms: 600000,
+        idempotency_key: args[14],
       };
       submissions.push(job.id);
+      if (state.late) { state.lateJob = job; throw new Error('CLI receipt timed out'); }
       jobs.set(job.id, job);
       return { stdout: JSON.stringify(job) };
     },
@@ -61,6 +64,42 @@ function fixture(options = {}) {
   const finish = (id, result, status = 'completed') => jobs.set(id, { ...jobs.get(id), status, result });
   return { drain, state, calls, submissions, jobs, tick, finish, interlock, timers };
 }
+
+test('auto waits for a delayed correlated job and continues without duplicate submission', async () => {
+  const f = fixture();
+  f.state.late = true;
+  f.drain.setAuto(true);
+  await f.tick();
+  assert.equal(f.drain.autoStatus().enabled, true);
+  assert.equal(f.drain.autoStatus().operation, 'verifying');
+  const job = f.state.lateJob;
+  assert.match(job.idempotency_key, /^atlas-atom-/);
+  f.state.extra.push({ ...job, id: 99, idempotency_key: null });
+  await f.tick(60_000);
+  assert.equal(f.drain.autoStatus().enabled, true);
+  assert.deepEqual(f.submissions, [1]);
+  f.jobs.set(job.id, { ...job, status: 'active' });
+  await f.tick();
+  assert.equal((await f.drain.status()).job.id, job.id);
+  f.state.backlog = 0;
+  f.finish(job.id, done(0));
+  await f.tick();
+  assert.match(f.drain.autoStatus().reason, /zero pages/);
+  assert.deepEqual(f.submissions, [1]);
+});
+
+test('auto stops safely if a late submission can never be verified', async () => {
+  const f = fixture();
+  f.state.late = true;
+  f.drain.setAuto(true);
+  await f.tick();
+  assert.equal((await f.drain.status()).repairLock, 'submitting');
+  assert.equal((await f.drain()).status, 409);
+  await f.tick(120_000);
+  assert.equal(f.drain.autoStatus().enabled, false);
+  assert.match(f.drain.autoStatus().reason, /did not confirm/);
+  assert.deepEqual(f.submissions, [1]);
+});
 
 test('zero atom backlog still drains verified link batches, then stops', async () => {
   let remaining = 30;
@@ -315,17 +354,17 @@ test('fresh queue checks override an idle UI cache after the previous job comple
 test('shutdown settles an already-started submission and preserves its confirmed receipt', async () => {
   const started = Promise.withResolvers();
   const response = Promise.withResolvers();
-  const f = fixture({ execute: () => { started.resolve(); return response.promise; } });
+  const f = fixture({ execute: (_file, args) => { started.resolve(args.at(-1)); return response.promise; } });
   f.drain.setAuto(true);
   const running = f.tick();
-  await started.promise;
+  const key = await started.promise;
   const stopping = f.drain.stop();
   assert.equal(f.drain.autoStatus().enabled, false);
   assert.equal(f.interlock.owner, 'submitting');
   const job = {
     id: 1, name: 'extract-atoms-drain', status: 'waiting', queue: 'default',
     created_at: '2026-03-01T12:00:00Z', data: { sourceId: 'brain', window: 120 },
-    max_attempts: 1, timeout_ms: 600000,
+    max_attempts: 1, timeout_ms: 600000, idempotency_key: key,
   };
   f.jobs.set(1, job);
   response.resolve({ stdout: JSON.stringify(job) });

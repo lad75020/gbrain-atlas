@@ -37,3 +37,15 @@ test('fails closed on partial diagnostics, active cycles and content failures wi
   assert.equal(await fixture({ status: { ...status, queue: { active: 0, waiting: 1 } } }).links.idle(AbortSignal.timeout(100)), false);
   assert.equal(await fixture({ receipt: { ...receipt, failed: 1, failures: [{ source: 'private' }] } }).links.run(), false);
 });
+
+test('managed extraction reports pending work separately from read completeness', async () => {
+  const pending = { ...preview, complete: false, actionable: 0, attendance_blocked: 0,
+    stale_pages: 0, selected_stale_pages: 0, mention_due: 30, mention_due_pages: 30, selected_mention_due_pages: 25 };
+  assert.equal(await fixture({ preview: pending }).links.backlog(), 30);
+  assert.equal(await fixture({ preview: { ...pending, mention_due: null } }).links.backlog(), null);
+  const batch = { ...receipt, complete: false, actionable: 0, attendance_blocked: 0, held: 0,
+    pages_processed: 0, stale_remaining: 5, mention_due: 5,
+    mention_pages: 25, mention_due_remaining: 5, mention_state: 'pending' };
+  assert.equal(await fixture({ receipt: batch }).links.run(), true);
+  assert.equal(await fixture({ receipt: { ...batch, mention_failed: 1 } }).links.run(), false);
+});

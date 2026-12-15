@@ -2,6 +2,7 @@ import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable, timeout } from 'rxjs';
 import { Detail, Graph, Link, MalformedReport, PageHistory, PageTarget, SearchResult, TrashItem, TrashPage, UpdateRange } from './models';
+import type { ConnectionNode, DiscoveryCandidate, DiscoveryScan, RankedHubs } from './models';
 import type { AtomDrainStatus, AutoAtomDrainStatus, OperationsHealthReport, StalePageRepairStatus } from './operations-health';
 
 export type AtlasTransport = 'http' | 'stdio';
@@ -107,6 +108,47 @@ export class BrainApi {
   }
   pageHistory(target: PageTarget) {
     return this.http.get<PageHistory>('/api/page/history', { params: { ...target }, timeout: 95000 });
+  }
+  connections(target: PageTarget, options: Record<string, string>) {
+    return new Observable<ConnectionNode[]>(subscriber => {
+      const params = new URLSearchParams({ ...target, ...options });
+      const source = new EventSource(`/api/page/connections/stream?${params}`);
+      let received = 0;
+      source.addEventListener('progress', () => subscriber.next([]));
+      source.addEventListener('batch', event => {
+        try {
+          const { nodes } = JSON.parse(event.data);
+          if (!Array.isArray(nodes)) throw new Error('Invalid connection batch');
+          received += nodes.length;
+          subscriber.next(nodes);
+        } catch (error) { subscriber.error(error); }
+      });
+      source.addEventListener('done', event => {
+        try {
+          if (JSON.parse(event.data).count !== received) throw new Error('Connection stream ended with missing results.');
+          subscriber.complete();
+        } catch (error) { subscriber.error(error); }
+      });
+      const failed = () => subscriber.error(new Error('Connection stream ended unexpectedly.'));
+      source.addEventListener('failed', event => {
+        try { subscriber.error(new Error(JSON.parse(event.data).error)); }
+        catch { failed(); }
+      });
+      source.onerror = failed;
+      return () => source.close();
+    }).pipe(timeout({ each: 90_000 }));
+  }
+  rankedHubs(type: string) {
+    return this.http.get<RankedHubs>('/api/graph/ranked-hubs', { params: type === 'All pages' ? {} : { type } });
+  }
+  discovery(offset: number) {
+    return this.http.get<DiscoveryScan>('/api/project-discovery', { params: { offset } });
+  }
+  startDiscovery(auto: boolean) {
+    return this.http.post<DiscoveryScan>('/api/project-discovery', { auto });
+  }
+  linkCandidate(id: string) {
+    return this.http.post<DiscoveryCandidate>('/api/project-discovery/link', { id });
   }
   detail(slug: string, sourceId?: string) {
     return this.http.get<Detail>('/api/page', { params: sourceId === undefined ? { slug } : { slug, sourceId } });

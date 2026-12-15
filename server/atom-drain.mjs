@@ -1,8 +1,9 @@
 import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { promisify } from 'node:util';
 import {
-  budgetCheck, createDrainInterlock, dailyBudget, drainName, knownDrainState, pendingDrainStates, readDrainQueue,
+  atlasAutoDrainKeyPrefix, budgetCheck, createDrainInterlock, dailyBudget, drainJobs, drainName, drainQuery, knownDrainState, pendingDrainStates, readDrainQueue,
 } from './drain-health.mjs';
 import { complete, count, timestamp, withDeadline } from './health-values.mjs';
 import { atomBacklogChecks, atomBacklogDeadlineMs, doctorCheck } from './operations-health.mjs';
@@ -19,6 +20,7 @@ const statusIntervalMs = 1500;
 const idleQueueIntervalMs = 15_000;
 const autoJobDeadlineMs = 12 * 60_000;
 const autoJobReadLimit = 3;
+const acceptanceWindowMs = 2 * 60_000;
 const refused = (status, error) => ({ status, body: { error } });
 const inProgress = state => state === 'queued' || state === 'running';
 
@@ -26,7 +28,8 @@ function drainReceipt(job, sourceId) {
   return complete(job) && count(job.id) && job.id > 0 && job.name === drainName &&
     job.queue === queue && knownDrainState(job.status) && timestamp(job.created_at) !== null &&
     complete(job.data) && job.data.sourceId === sourceId && job.data.window === windowSeconds &&
-    Object.keys(job.data).every(key => ['sourceId', 'window', '__param_hash'].includes(key)) &&
+    Object.keys(job.data).every(key => ['sourceId', 'window', '__param_hash', '__submitter'].includes(key)) &&
+    (job.data.__submitter === undefined || job.data.__submitter === 'cli:jobs') &&
     job.max_attempts === maxAttempts && job.timeout_ms === timeoutMs;
 }
 
@@ -122,23 +125,31 @@ export function createAtomDrain(call, {
       }
       if (closed || (session && auto !== session)) return refused(409, 'Automatic extraction is off.');
 
-      const uncertain = () => refused(502, 'The atom extraction submission could not be verified. Check GBrain health before trying again.');
+      const key = session ? `${atlasAutoDrainKeyPrefix}${randomUUID()}` : undefined;
+      const matches = job => drainReceipt(job, sourceId) && (!key || job.idempotency_key === key);
+      const uncertain = () => {
+        if (session && auto === session) {
+          session.acceptance = { key, until: now() + acceptanceWindowMs };
+          return { status: 202, body: {} };
+        }
+        return refused(502, 'The atom extraction submission could not be verified. Check GBrain health before trying again.');
+      };
       try {
         const { stdout } = await execute(cli, [
           'jobs', 'submit', drainName, '--params', JSON.stringify({ sourceId, window: windowSeconds }),
           '--queue', queue, '--max-attempts', String(maxAttempts), '--timeout-ms', String(timeoutMs),
           // CLI backpressure covers waiting rows for this source and queue.
           // It cannot exclude arbitrary concurrent external submissions.
-          ...(session ? ['--max-waiting', '1'] : []),
+          ...(session ? ['--max-waiting', '1', '--idempotency-key', key] : []),
         ], { timeout: deadlineMs, maxBuffer: 64 * 1024, killSignal: 'SIGKILL', shell: false });
         const job = JSON.parse(stdout);
-        if (!drainReceipt(job, sourceId) || job.coalesced === true ||
+        if (!matches(job) || job.coalesced === true ||
             history.some(entry => entry.job.id === job.id)) return uncertain();
         const confirmed = await read('get_job', { id: job.id }, AbortSignal.timeout(deadlineMs));
-        if (!drainReceipt(confirmed, sourceId) || confirmed.id !== job.id ||
+        if (!matches(confirmed) || confirmed.id !== job.id ||
             confirmed.created_at !== job.created_at) return uncertain();
         tracked = {
-          id: job.id, createdAt: confirmed.created_at, state: manualState(confirmed),
+          id: job.id, createdAt: confirmed.created_at, state: manualState(confirmed), key,
           nextRead: now() + statusIntervalMs,
         };
         return { status: 202, body: { jobId: job.id } };
@@ -152,7 +163,8 @@ export function createAtomDrain(call, {
 
   async function readTracked(job, signal) {
     const result = await read('get_job', { id: job.id }, signal);
-    return drainReceipt(result, sourceId) && result.id === job.id && result.created_at === job.createdAt
+    return drainReceipt(result, sourceId) && result.id === job.id && result.created_at === job.createdAt &&
+      (!job.key || result.idempotency_key === job.key)
       ? result : result == null ? null : undefined;
   }
 
@@ -213,6 +225,28 @@ export function createAtomDrain(call, {
   async function advance(session) {
     const stop = message => { if (auto === session) finishAuto(message); };
     const signal = ms => AbortSignal.any([session.controller.signal, AbortSignal.timeout(ms)]);
+    if (session.acceptance) {
+      const { key, until } = session.acceptance;
+      if (now() >= until) return stop('GBrain did not confirm the atom submission in time. No duplicate job was submitted.');
+      const rows = drainJobs(await read('list_jobs', drainQuery, signal(deadlineMs)));
+      if (auto !== session) return;
+      const candidates = rows?.filter(({ job }) => job.idempotency_key === key) ?? [];
+      if (!candidates.length) return;
+      const candidate = candidates[0].job;
+      if (candidates.length !== 1 || !drainReceipt(candidate, sourceId)) {
+        return stop('GBrain returned a conflicting atom extraction receipt.');
+      }
+      const target = { id: candidate.id, createdAt: candidate.created_at, key };
+      const exact = await readTracked(target, signal(deadlineMs));
+      if (auto !== session || exact === null) return;
+      if (!exact) return stop('GBrain returned a conflicting atom extraction receipt.');
+      recordState(target, exact);
+      tracked = session.job = target;
+      queueObservation = undefined;
+      session.until = now() + autoJobDeadlineMs;
+      session.acceptance = undefined;
+      return;
+    }
     let result;
     if (session.job) {
       if (now() >= session.until) return stop('Timed out waiting for the atom extraction job.');
@@ -271,7 +305,7 @@ export function createAtomDrain(call, {
     invalidateHealth();
     if (auto !== session) return;
     if (response.status !== 202) return stop(response.body.error);
-    session.job = tracked;
+    if (!session.acceptance) session.job = tracked;
     session.preferLinks = true;
     session.until = now() + autoJobDeadlineMs;
     session.before = fresh.target;
@@ -292,7 +326,8 @@ export function createAtomDrain(call, {
   }
 
   submitAtomDrain.autoStatus = () => ({ enabled: Boolean(auto), available: Boolean(canSubmit && !closed), backlog,
-    atomBacklog, linkBacklog, operation: linksRunning ? 'links' : auto?.job && inProgress(tracked?.state) ? 'atoms' : null, reason });
+    atomBacklog, linkBacklog, operation: linksRunning ? 'links' : auto?.acceptance ? 'verifying'
+      : auto?.job && inProgress(tracked?.state) ? 'atoms' : null, reason });
   submitAtomDrain.setAuto = enabled => {
     if (typeof enabled !== 'boolean') return refused(400, 'Expected a boolean automatic extraction setting.');
     if (enabled === Boolean(auto)) return { status: 200, body: submitAtomDrain.autoStatus() };
@@ -338,6 +373,7 @@ export function createAtomDrain(call, {
 
   submitAtomDrain.status = async () => {
     if (interlock.owner) return snapshot(interlock.owner);
+    if (auto?.acceptance) return snapshot('submitting');
     const revision = interlock.revision;
     if (!auto) await refreshTracked(tracked);
     if (interlock.revision !== revision) return snapshot(interlock.owner ?? 'unavailable');

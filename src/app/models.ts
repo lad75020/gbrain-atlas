@@ -23,4 +23,47 @@ export interface MalformedReport {
 }
 export type DateField = 'updated' | 'created';
 export interface UpdateRange { start?: string; end?: string; field?: DateField }
-export interface SearchResult { slug?: string; page_slug?: string; title?: string; chunk_text?: string; snippet?: string; type?: string }
+export interface SearchResult { source_id?: string; slug?: string; page_slug?: string; title?: string; chunk_text?: string; snippet?: string; type?: string }
+
+export interface ConnectionNode {
+  slug: string;
+  source_id: string;
+  depth: number;
+  via: 'incoming' | 'outgoing';
+  type: string;
+  source: string;
+}
+export interface RankedHub {
+  slug: string;
+  source_id: string;
+  title: string;
+  type: string;
+  inbound: number;
+  outbound: number;
+  neighbors: number;
+}
+export interface RankedHubs { entities: RankedHub[]; coverage: { state: string } }
+export interface DiscoveryCandidate {
+  id: string;
+  from: Pick<RankedHub, 'slug' | 'source_id' | 'title' | 'type'>;
+  to: DiscoveryCandidate['from'];
+  cosine: number | null;
+  reason: string;
+  strong: boolean;
+  state: 'review' | 'blocked' | 'linked' | 'duplicate' | 'unverified';
+  message?: string;
+}
+export interface DiscoveryScan {
+  id: string;
+  state: 'running' | 'done' | 'partial' | 'error';
+  total: number;
+  completed: number;
+  failedQueries: number;
+  skippedRows: number;
+  degraded: boolean;
+  limited: boolean;
+  count: number;
+  offset: number;
+  nextOffset: number | null;
+  candidates: DiscoveryCandidate[];
+}

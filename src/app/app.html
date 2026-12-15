@@ -72,14 +72,33 @@
         <div class="results" aria-label="Search results"><div class="results-title"><span>Search results · {{ results.length }}</span><button aria-label="Close results" (click)="searchResults.set(null)">×</button></div>
           @if (searchLoading()) { <p>Searching…</p> }
           @for (result of results; track $index) {
-            <button class="result" (click)="select(resultSlug(result)); searchResults.set(null)" [disabled]="!resultSlug(result)"><strong>{{ result.title || resultSlug(result) }}</strong><small>{{ resultSlug(result) }}</small></button>
+            <button class="result" (click)="select(resultSlug(result), result.source_id); searchResults.set(null)" [disabled]="!resultSlug(result)"><strong>{{ result.title || resultSlug(result) }}</strong><small>{{ resultSlug(result) }}</small></button>
           } @empty { <p>No matching pages found.</p> }
         </div>
       }
       <div class="graph-views" role="group" aria-label="Graph layout">
         <button type="button" class="outline" [attr.aria-pressed]="graphView() === 'hubs'" (click)="setGraphView('hubs')">Hub overview</button>
         <button type="button" class="outline" [attr.aria-pressed]="graphView() === 'exact'" (click)="setGraphView('exact')">Exact rings</button>
+        <button type="button" class="outline" [attr.aria-expanded]="showRanked()" (click)="toggleRanked()">Server-ranked hubs</button>
+        <button type="button" class="outline" (click)="openDiscovery(discoveryDialog)">Find missing project links</button>
       </div>
+      @if (showRanked()) {
+        <section class="atlas-panel" aria-label="Server-ranked hubs">
+          @if (rankedError()) { <p role="alert">{{ rankedError() }}</p> }
+          @else if (ranked(); as result) {
+            <p>Most-linked {{ rankedScope() === 'project' ? 'projects' : rankedScope() + ' pages' }} in GBrain, ranked by incoming + outgoing relationships. Neighbors are distinct pages. Mentions are excluded. Select a row to inspect it.</p>
+            @if (result.coverage.state === 'behind') { <p role="status">Link extraction is behind; rankings may change as links are indexed.</p> }
+            <div class="connections ranked-list">
+              @for (hub of result.entities; track $index) {
+                <button type="button" (click)="select(hub.slug, hub.source_id)">
+                  <span><strong>{{ hub.title }}</strong><small>{{ hub.source_id }}/{{ hub.slug }} · {{ hub.type }}</small>
+                  <small>{{ hub.neighbors }} neighbors · {{ hub.inbound }} incoming · {{ hub.outbound }} outgoing</small></span>
+                </button>
+              } @empty { <p>No ranked hubs.</p> }
+            </div>
+          } @else { <p role="status">Loading server-ranked hubs…</p> }
+        </section>
+      }
       <div class="canvas-wrap">
         <div class="canvas-top"><div class="canvas-label"><span class="pulse"></span> LIVE GRAPH <span class="canvas-meta">· {{ layout().nodes.length }} NODES · {{ layout().edges.length }} LINKS</span></div><div class="canvas-actions"><button (click)="toggleLinkedPages()" [attr.aria-pressed]="linksOnly()" [class.active]="linksOnly()">Linked pages</button><button (click)="toggleAllLinks()" [attr.aria-pressed]="showAllLinks()" [class.active]="showAllLinks()">{{ overview() ? 'Show overview links' : 'Show all links' }}</button><button (click)="reset()">Reset view</button>@if (selected()) { <button (click)="focus()">Focus neighborhood</button> }</div></div>
         @if (loading()) { <div class="canvas-state" role="status"><span class="spinner" aria-hidden="true"></span> Loading pages…</div> }
@@ -106,7 +125,7 @@
               }
               @for (node of layout().nodes; track node.id) {
                 @let linkCount = node.degree === undefined ? '' : ' · ' + node.degree + (node.degree === 1 ? ' distinct neighbor' : ' distinct neighbors');
-                <g class="node" [class.node-selected]="selected() === node.id" [attr.transform]="'translate(' + node.x + ' ' + node.y + ')'" role="button" tabindex="0" [attr.aria-label]="'Inspect ' + node.page.title + ' (' + node.page.type + ')' + linkCount" (click)="select(node.id)" (keydown)="selectKey($event, node.id)">
+                <g class="node" [class.node-selected]="selected() === node.id" [attr.transform]="'translate(' + node.x + ' ' + node.y + ')'" role="button" tabindex="0" [attr.aria-label]="'Inspect ' + node.page.title + ' (' + node.page.type + ')' + linkCount" (click)="select(node.page.slug, node.page.sourceId)" (keydown)="selectKey($event, node.page.slug, node.page.sourceId)">
                   <title>{{ node.page.title }}{{ linkCount }}</title>
                   <circle class="node-halo" [attr.r]="node.diameter / 2 + (shown().pages.length > 250 ? 1 : 7)" [attr.fill]="typeColor(node.page.type)" /><circle class="node-core" [style.r.px]="node.diameter / 2" [attr.fill]="typeColor(node.page.type)" />
                 </g>
@@ -131,19 +150,26 @@
 
   <aside class="inspector" aria-label="Page details">
     <div class="inspector-top"><span>INSPECTOR</span>
-      @if (detail()?.revision && selected() === detail()?.page?.slug && !detailLoading()) {
-        <div class="page-actions">
-        @if (reviewing()) {
-          <button type="button" class="outline" aria-label="Edit page" title="Edit page" (click)="beginEdit()" [disabled]="editBusy() || deleting() || draft() !== null">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m4 16-.5 4.5L8 20 20 8l-4-4L4 16Zm10-10 4 4" /></svg>
+      <div class="page-actions">
+        <button type="button" class="outline history-button" aria-label="Back" title="Back" (click)="navigateHistory(-1)" [disabled]="!canGoBack()">
+          <span aria-hidden="true">←</span>
+        </button>
+        <button type="button" class="outline history-button" aria-label="Forward" title="Forward" (click)="navigateHistory(1)" [disabled]="!canGoForward()">
+          <span aria-hidden="true">→</span>
+        </button>
+        @if (detail()?.revision && selected() === detail()?.page?.slug && !detailLoading()) {
+          @if (reviewing()) {
+            <button type="button" class="outline" aria-label="Edit page" title="Edit page" (click)="beginEdit()" [disabled]="editBusy() || deleting() || draft() !== null">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m4 16-.5 4.5L8 20 20 8l-4-4L4 16Zm10-10 4 4" /></svg>
+            </button>
+          }
+          <button type="button" class="delete-page" aria-label="Delete page" title="Delete page (recoverable for 72 hours)" (click)="deleteSelected()" [disabled]="deleting() || editBusy() || draft() !== null">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5" /></svg>
           </button>
         }
-        <button type="button" class="delete-page" aria-label="Delete page" title="Delete page (recoverable for 72 hours)" (click)="deleteSelected()" [disabled]="deleting() || editBusy() || draft() !== null">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5" /></svg>
-        </button>
-        </div>
-      } @else { <span class="inspector-symbol">✧</span> }
+      </div>
     </div>
+    @if (historyError()) { <div class="inspector-status alert" role="alert">{{ historyError() }}</div> }
     @if (deleting()) { <div class="inspector-status graph-status" role="status"><span class="spinner" aria-hidden="true"></span> Deleting page…</div> }
     @if (deleteError()) { <div class="inspector-status alert" role="alert">{{ deleteError() }}</div> }
     @if (editError()) { <div class="inspector-status alert" role="alert">{{ editError() }}</div> }
@@ -164,9 +190,99 @@
           <div class="section-heading">MEMORY</div><div class="memory-text">{{ item.page.content || 'No text content for this page.' }}</div>
         }
         <button class="outline" type="button" (click)="recovery.openHistory(item.page, item.page.title)">Version History</button>
-        <div class="section-heading">CONNECTIONS <span>{{ item.outgoing.length + item.incoming.length }}</span></div>
-        <div class="connections">@for (link of item.outgoing.concat(item.incoming); track $index) { <button (click)="select(related(link))"><span class="connection-icon">↗</span><span><strong>{{ related(link).split('/').pop() }}</strong><small>{{ link.type }} · {{ related(link) }}</small></span></button> } @empty { <p>No links for this page yet.</p> }</div>
+        <div class="section-heading">CONNECTIONS</div>
+        <div class="traversal-controls">
+          @if (item.page.type === 'project') {
+            <label>Scope <select [ngModel]="connectionMode()" (ngModelChange)="connectionMode.set($event); clearConnections()">
+              <option value="connected">Connected pages</option><option value="descendants">Project descendants</option>
+            </select></label>
+          }
+          @if (connectionMode() === 'descendants') {
+            <p>Follows project links to conversations and concepts, then atom provenance, with no depth or degree limit.</p>
+          } @else {
+            <p>Follows every matching link in the chosen direction. Results may include unrelated branches.</p>
+            <label>Depth <input [ngModel]="connectionDepth()" (ngModelChange)="connectionDepth.set($event); clearConnections()" placeholder="1 or all"></label>
+          }
+          <label>Direction <select [ngModel]="connectionDirection()" (ngModelChange)="connectionDirection.set($event); clearConnections()">
+            <option value="both">Both</option><option value="incoming">Incoming</option><option value="outgoing">Outgoing</option>
+          </select></label>
+          <label>Link type <select [ngModel]="connectionFilter()" (ngModelChange)="connectionFilter.set($event); clearConnections()">
+            <option value="any">Any type</option><option value="untyped">Untyped</option><option value="exact">Exact type</option>
+          </select></label>
+          @if (connectionFilter() === 'exact') {
+            <label>Exact type <input [ngModel]="connectionType()" (ngModelChange)="connectionType.set($event); clearConnections()"></label>
+          }
+          <button type="button" class="outline" [disabled]="connectionBusy() || (connectionFilter() === 'exact' && !connectionType().trim())" (click)="loadConnections(item.page)">Load connections</button>
+        </div>
+        @if (connectionBusy()) { <p role="status">Reading connections… Results appear as they are found.</p> }
+        @if (connectionError()) { <p role="alert">{{ connectionError() }}</p> }
+        @if (connections(); as nodes) {
+          <div class="connections">
+            <p>{{ nodes.length }} {{ connectionMode() === 'descendants' ? 'descendants' : 'connected pages' }}</p>
+            @for (node of nodes.slice(connectionOffset(), connectionOffset() + 50); track $index) {
+              <button type="button" (click)="select(node.slug, node.source_id)">
+                <span class="connection-icon">↗</span><span><strong>{{ node.slug }}</strong>
+                <small>{{ node.source_id }} · depth {{ node.depth }} · {{ node.via }} · {{ node.type || 'untyped' }}</small>
+                @if (node.source) { <small>{{ node.source }}</small> }</span>
+              </button>
+            }
+            <div class="pagination">
+              <button type="button" [disabled]="connectionOffset() === 0" (click)="connectionOffset.update(previousConnections)">Previous</button>
+              <button type="button" [disabled]="connectionOffset() + 50 >= nodes.length" (click)="connectionOffset.update(nextConnections)">Next</button>
+            </div>
+          </div>
+        }
       </div>
     } @else { <div class="empty-inspector"><div class="empty-symbol">✳</div><h2>Nothing selected</h2><p>Choose a node in the graph to see its memory, details, and connections.</p></div> }
   </aside>
+  <dialog #discoveryDialog class="malformed-dialog" aria-labelledby="discovery-title" (close)="closeDiscovery()">
+    <h2 id="discovery-title">Missing project links</h2>
+    <p>Searches currently readable projects, conversations, and concepts using ranked top-K results per project and page type. Held files or degraded search can leave gaps. Discovery and linking use the HTTP transport.</p>
+    <div class="discovery-actions">
+      <label><input type="checkbox" [ngModel]="autoDiscovery()" (ngModelChange)="autoDiscovery.set($event)"> Automatically link very high cosine matches with unique exact project evidence</label>
+      <button type="button" class="outline" [disabled]="discoveryBusy() || discoveryScan()?.state === 'running'" (click)="startDiscovery(discoveryDialog)">Start scan</button>
+      <button type="button" class="outline" (click)="discoveryDialog.close()">Close</button>
+    </div>
+    @if (discoveryError()) { <p role="alert">{{ discoveryError() }}</p> }
+    @if (discoveryScan(); as scan) {
+      <div role="status">
+        @switch (scan.state) {
+          @case ('running') {
+            @if (scan.total) {
+              <p>Scanned {{ scan.completed }} of {{ scan.total }} projects. Checking candidates and links…</p>
+              <progress [max]="scan.total" [value]="scan.completed" aria-label="Projects scanned"></progress>
+            } @else { <p>Enumerating projects and readable pages…</p> }
+          }
+          @case ('partial') { <p>Partial results. Some searches, page checks, or link writes could not be confirmed.</p> }
+          @case ('error') { <p>Discovery failed while reading the project or page inventory.</p> }
+          @default { <p>Scan complete. {{ scan.count }} candidates.</p> }
+        }
+        @if (scan.degraded) { <p>Search reported held or degraded coverage.</p> }
+        @if (scan.failedQueries || scan.skippedRows) { <p>{{ scan.failedQueries }} failed queries · {{ scan.skippedRows }} skipped or unverified rows</p> }
+        @if (scan.limited) { <p>The review collection reached its candidate limit.</p> }
+      </div>
+      <ul class="discovery-candidates">
+        @for (candidate of scan.candidates; track candidate.id) {
+          <li>
+            <strong>{{ candidate.from.title }} → {{ candidate.to.title }}</strong>
+            <small>{{ candidate.from.source_id }}/{{ candidate.from.slug }} → {{ candidate.to.source_id }}/{{ candidate.to.slug }}</small>
+            <small>{{ candidate.reason }} @if (candidate.cosine !== null) { · raw cosine {{ candidate.cosine }} }</small>
+            @if (candidate.message) { <small>{{ candidate.message }}</small> }
+            @if (candidate.state === 'review') {
+              <button type="button" class="outline" [disabled]="discoveryBusy()" (click)="linkCandidate(candidate.id)">Link pages</button>
+            }
+          </li>
+        }
+      </ul>
+      @if (scan.state !== 'running' && (scan.offset > 0 || scan.nextOffset !== null)) {
+        <div class="pagination">
+          <button type="button" [disabled]="discoveryBusy() || scan.offset === 0" (click)="loadDiscovery(discoveryDialog, scan.offset - 25)">Previous</button>
+          <span>{{ scan.offset + 1 }}–{{ scan.offset + scan.candidates.length }} of {{ scan.count }}</span>
+          @if (scan.nextOffset !== null) {
+            <button type="button" [disabled]="discoveryBusy()" (click)="loadDiscovery(discoveryDialog, scan.nextOffset)">Next</button>
+          }
+        </div>
+      }
+    }
+  </dialog>
 </div>

@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { asLink, asPage, mapLimited } from './gbrain.mjs';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { asLink, asPage, createGBrainClient, mapLimited } from './gbrain.mjs';
 
 test('page and link adapters preserve graph identifiers', () => {
   assert.deepEqual(asPage({ slug: 'a/b', title: 'B', type: 'concept', source_id: 'brain', created_at: '2025-12-01', updated_at: '2026-01-01' }), {
@@ -12,4 +15,28 @@ test('page and link adapters preserve graph identifiers', () => {
 test('bounded mapper preserves input order', async () => {
   const result = await mapLimited([4, 1, 3], 2, async n => { await new Promise(resolve => setTimeout(resolve, n)); return n * 2; });
   assert.deepEqual(result, [8, 2, 6]);
+});
+
+test('link truncation notices and ranked query diagnostics survive the MCP decoder', async t => {
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const server = new Server({ name: 'fixture', version: '1' }, { capabilities: { tools: {} } });
+  const notices = [{ code: 'listing_truncated', kind: 'info' }];
+  const linkRows = [{ from_slug: 'a', to_slug: 'b', next_cursor: 'fixture:1' }];
+  const searchRows = [{ slug: 'b', score: 0.90, explain: { cosine: 0.68 } }];
+  const diagnostics = ['[gbrain search]\nRanking', '[gbrain dates]\nNo filter', '[gbrain degraded: held_files]\nHeld'];
+  server.setRequestHandler(CallToolRequestSchema, ({ params }) => ({
+    content: (params.name === 'query' ? [JSON.stringify(searchRows), ...diagnostics]
+      : [JSON.stringify(linkRows), '[gbrain notice listing_truncated kind=info]\nMore links'])
+      .map(text => ({ type: 'text', text })),
+    ...(params.name !== 'query' && { _meta: { gbrain_notices: notices } }),
+  }));
+  await server.connect(serverTransport);
+  const client = createGBrainClient({ stdio: () => clientTransport });
+  t.after(() => client.close());
+  for (const name of ['get_links', 'get_backlinks']) {
+    const rows = await client.call(name, {}, { strict: true });
+    assert.deepEqual(rows, linkRows);
+    assert.deepEqual(rows.notices, notices);
+  }
+  assert.deepEqual(await client.call('query', {}, { strict: true }), { rows: searchRows, diagnostics, notices: [] });
 });

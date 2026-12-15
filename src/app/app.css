@@ -8,6 +8,7 @@
 .shell[data-theme=light] .malformed-dialog{background:#f4faf8;color:#233f47}
 
 .page-actions{display:flex;align-items:center;gap:4px}.page-actions .outline{padding-inline:6px}
+.history-button{min-width:36px;font-size:16px}.history-button:disabled{opacity:.45;cursor:default}
 .page-editor textarea{box-sizing:border-box;width:100%;margin-block:6px;resize:vertical;background:transparent;color:inherit;font:inherit}.page-editor button{margin:0 4px 4px 0}
 .graph-views{display:flex;flex-wrap:wrap;gap:6px;padding:0 0 8px}
 .graph-views button[aria-pressed=true]{background:#226057;color:#fff;border-color:#509388}
@@ -91,3 +92,25 @@
   --settings-muted: #385862;
   --settings-error: #8e2c20;
 }
+
+.atlas-panel {
+  border: 1px solid #536b75;
+  border-radius: 8px;
+  padding: 0 1rem;
+  margin-bottom: 1rem;
+}
+.ranked-list { max-height: 22rem; overflow: auto; }
+.traversal-controls, .discovery-actions { display: grid; gap: .65rem; }
+.traversal-controls label { display: grid; gap: .3rem; font-size: .8rem; }
+.traversal-controls p { font-size: .75rem; margin: 0; }
+.traversal-controls input, .traversal-controls select {
+  min-width: 0;
+  border: 1px solid #536b75;
+  border-radius: 5px;
+  padding: .45rem;
+  background: transparent;
+  color: inherit;
+}
+.traversal-controls option { background: #182630; color: #e5efee; }
+.discovery-candidates { overflow-wrap: anywhere; }
+.discovery-candidates button { margin-top: .35rem; }

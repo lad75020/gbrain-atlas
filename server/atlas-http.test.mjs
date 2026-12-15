@@ -46,7 +46,8 @@ if (args[0] === 'extract') {
 }
 writeFileSync(${JSON.stringify(receipt)}, JSON.stringify(args));
 console.error('private CLI diagnostics');
-console.log(${JSON.stringify(JSON.stringify(job))});
+const i = args.indexOf('--idempotency-key');
+console.log(JSON.stringify({ ...${JSON.stringify(job)}, ...(i < 0 ? {} : { idempotency_key: args[i + 1] }) }));
 `, { mode: 0o700 });
   if (!repair.missingCli) {
     await writeFile(hermes, `#!${process.execPath}
@@ -80,11 +81,14 @@ process.exitCode = ${repair.exitCode ?? 0};
   }
   async function jobs() {
     const rows = [...(drain.jobs ?? [])];
-    if (await submittedArgs()) {
+    const args = await submittedArgs();
+    if (args) {
       if (drain.activeMs) {
         activeUntil ??= Date.now() + drain.activeMs;
         manualJob = { ...job, status: Date.now() < activeUntil ? 'active' : 'completed' };
       }
+      const keyIndex = args.indexOf('--idempotency-key');
+      if (keyIndex >= 0) manualJob = { ...manualJob, idempotency_key: args[keyIndex + 1] };
       rows.push(manualJob);
     }
     return rows;
@@ -172,7 +176,7 @@ process.exitCode = ${repair.exitCode ?? 0};
           break;
         default: value = { error: 'unexpected_tool' };
       }
-      result = { content: [{ type: 'text', text: JSON.stringify(value) }] };
+      result = value?.fixtureEnvelope ?? { content: [{ type: 'text', text: JSON.stringify(value) }] };
     }
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ jsonrpc: '2.0', id, result }));
@@ -224,11 +228,16 @@ process.exitCode = ${repair.exitCode ?? 0};
   }
 }
 
-if (process.argv.some(arg => ['--serve-fixture', '--serve-ring-fixture', '--serve-malformed-fixture'].includes(arg))) {
+if (process.argv.some(arg => ['--serve-fixture', '--serve-ring-fixture', '--serve-malformed-fixture', '--serve-connections-fixture'].includes(arg))) {
+  const connectionsFixture = process.argv.includes('--serve-connections-fixture');
   const ringFixture = process.argv.includes('--serve-ring-fixture');
   const malformedFixture = process.argv.includes('--serve-malformed-fixture');
   const extraPages = ['concept', 'meeting', 'person', 'project', 'company', 'custom-research-brief']
     .map(type => ({ ...sample, slug: `fixture/${type}`, title: `Fixture ${type}`, type }));
+  const project = extraPages.find(page => page.type === 'project');
+  const conversation = { ...sample, slug: 'fixture/conversation', title: 'Fixture project discussion', type: 'conversation' };
+  if (connectionsFixture) extraPages.push(conversation);
+  const discoveredEdges = [];
   let backlog = 100;
   if (ringFixture) {
     extraPages.push(...Array.from({ length: 64 }, (_, i) => ({
@@ -243,6 +252,20 @@ if (process.argv.some(arg => ['--serve-fixture', '--serve-ring-fixture', '--serv
       { source: '/private/transcript.jsonl', reason: 'malformed model output: fixture' },
     ] },
   }] : [] }, repair: { delayMs: 5000 }, extraPages, operations: {
+    ...(connectionsFixture ? {
+      gbrain_list_pages: args => extraPages.filter(page => !args.type || page.type === args.type)
+        .slice(args.offset ?? 0, (args.offset ?? 0) + (args.limit ?? 100)),
+      gbrain_get_page: args => extraPages.find(page => page.slug === args.slug) ?? { error: 'page_not_found' },
+      gbrain_get_links: args => discoveredEdges.filter(edge => edge.from_slug === args.slug),
+      gbrain_get_backlinks: args => discoveredEdges.filter(edge => edge.to_slug === args.slug),
+      gbrain_rank_entities: () => ({ entities: [{ ...project, inbound: 0, outbound: 0, neighbors: 0 }], coverage: { state: 'current' } }),
+      gbrain_query: args => args.types[0] === 'conversation' ? [{ ...conversation, cosine: 0.83 }] : [],
+      gbrain_add_link: args => {
+        discoveredEdges.push({ from_slug: args.from, to_slug: args.to, from_source_id: project.source_id,
+          to_source_id: project.source_id, link_type: args.link_type, link_source: args.link_source });
+        return { status: 'ok' };
+      },
+    } : {}),
     ...(malformedFixture ? {
       gbrain_list_pages: args => [reviewPage, later, ...extraPages]
         .filter(page => !page.deleted_at || args.include_deleted).slice(args.offset ?? 0, (args.offset ?? 0) + (args.limit ?? 100)),
@@ -327,6 +350,112 @@ if (process.argv.some(arg => ['--serve-fixture', '--serve-ring-fixture', '--serv
     return status;
   }
 
+  test('source-qualified traversal and discovery use fixture MCP windows, evidence and local write gates', { timeout: 18000 }, async t => {
+    const page = (slug, type, title, source_id = 'brain') => ({ slug, type, title, source_id });
+    const project = page('projects/atlas', 'project', 'Atlas Engine');
+    const strong = page('conversations/strong', 'conversation', 'Atlas Engine strong');
+    const weak = page('conversations/weak', 'conversation', 'Atlas Engine review');
+    const duplicate = page('concepts/duplicate', 'concept', 'Atlas Engine duplicate');
+    const cross = page('conversations/cross', 'conversation', 'Atlas Engine cross', 'other');
+    const ambiguous = page('conversations/ambiguous', 'conversation', 'Atlas Engine ambiguous');
+    const other = { ...ambiguous, source_id: 'other' };
+    const fillers = Array.from({ length: 101 }, (_, i) => page(`conversations/filler-${i}`, 'conversation', 'Filler', 'other'));
+    const pages = [project, strong, weak, duplicate, cross, ambiguous, other, ...fillers];
+    const edge = (from, to, link_type = '', link_source = '') => ({
+      from_slug: from.slug, from_source_id: from.source_id, to_slug: to.slug, to_source_id: to.source_id, link_type, link_source,
+    });
+    const edges = [edge(project, duplicate), ...fillers.map(item => edge(item, project)), edge(fillers[0], fillers[1], 'related')];
+    const envelope = (rows, diagnostics, notices) => ({ fixtureEnvelope: {
+      content: [JSON.stringify(rows), ...diagnostics].map(text => ({ type: 'text', text })),
+      ...(notices && { _meta: { gbrain_notices: notices } }),
+    } });
+    const links = (args, side) => {
+      const rows = edges.filter(link => link[side + '_slug'] === args.slug && link[side + '_source_id'] === args.source_id);
+      if (rows.length <= 100) return rows;
+      if (args.cursor === 'next:100') return rows.slice(100);
+      return envelope([...rows.slice(0, 99), { ...rows[99], truncated: true, next_cursor: 'next:100' }],
+        ['[gbrain notice listing_truncated kind=info]\nMore edges.'], [{ code: 'listing_truncated', kind: 'info' }]);
+    };
+    let degraded = false;
+    const fixture = await startFixture({ operations: {
+      gbrain_list_pages: args => pages.filter(row => !args.type || row.type === args.type).slice(args.offset, args.offset + args.limit),
+      gbrain_get_page: args => pages.find(row => row.slug === args.slug && (!args.source_id || row.source_id === args.source_id)) ?? { error: 'page_not_found' },
+      gbrain_get_backlinks: args => links(args, 'to'),
+      gbrain_get_links: args => links(args, 'from'),
+      gbrain_query: args => {
+        assert.equal(args.fields, 'full');
+        assert.equal(args.explain, true);
+        assert.equal(args.relational, false);
+        assert.equal(args.expand, false);
+        assert.ok(['concept', 'conversation'].includes(args.types?.[0]));
+        const rows = (args.types[0] === 'concept' ? [duplicate] : [strong, weak, cross, ambiguous]).map(item => ({
+          ...item, score: 0.90, explain: { raw_cosine: item === weak ? 0.68 : 0.94, ...(item === weak && { reason: 'weak_semantic' }) },
+        }));
+        return envelope(rows, ['[gbrain search]\nRanked results.', '[gbrain dates]\nNo date constraint.',
+          ...(degraded ? ['[gbrain degraded: held_files]\nFiles held.'] : [])]);
+      },
+      gbrain_rank_entities: args => {
+        assert.equal(args.direction, 'both');
+        assert.deepEqual(args.types, ['project']);
+        return { entities: [{ ...project, inbound: 101, outbound: 1, neighbors: 102 }], coverage: { state: 'complete' } };
+      },
+      gbrain_add_link: args => {
+        assert.deepEqual(Object.keys(args).sort(), ['context', 'from', 'link_source', 'link_type', 'to']);
+        edges.push(edge(pages.find(item => item.slug === args.from), project, args.link_type, args.link_source));
+        return { status: 'ok' };
+      },
+    } });
+    t.after(fixture.stop);
+    const { base } = fixture;
+    const post = (path, body, origin = base) => fetch(base + path, {
+      method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const path = '/api/project-discovery';
+    const connect = '/api/page/connections?slug=projects/atlas&sourceId=brain';
+    assert.equal((await fetch(base + connect + '&depth=-1')).status, 400);
+    assert.equal((await fetch(base + connect + '&sourceId=other')).status, 400);
+    const direct = await fetch(base + connect + '&depth=1&direction=incoming&linkType=');
+    assert.equal(direct.status, 200);
+    assert.equal((await direct.json()).nodes.length, 101);
+    assert.ok(fixture.calls.some(call => call.name === 'gbrain_get_backlinks' && call.arguments.cursor === 'next:100'));
+    const stream = await fetch(base + connect.replace('/connections?', '/connections/stream?') + '&direction=incoming&linkType=');
+    assert.match(stream.headers.get('content-type'), /text\/event-stream/);
+    const events = (await stream.text()).trim().split('\n\n').map(frame => {
+      const [event, data] = frame.split('\n');
+      return [event.slice(7), JSON.parse(data.slice(6))];
+    });
+    assert.equal(events[0][0], 'progress');
+    assert.deepEqual(events.at(-1), ['done', { count: 101 }]);
+    assert.equal(new Set(events.filter(([name]) => name === 'batch').flatMap(([, batch]) => batch.nodes.map(node => node.slug))).size, 101);
+    const ranked = await fetch(base + '/api/graph/ranked-hubs?type=project');
+    assert.deepEqual((await ranked.json()).coverage, { state: 'complete' });
+    assert.equal((await post(path, { auto: true }, 'http://example.test')).status, 403);
+    assert.equal((await post(path, { auto: true })).status, 202);
+    assert.equal((await post(path, { auto: true })).status, 409);
+    const finished = await until(async () => (await fetch(base + path)).json(), state => state.state !== 'running');
+    assert.equal(finished.state, 'done');
+    assert.equal(finished.count, 4);
+    const bySlug = Object.fromEntries(finished.candidates.map(item => [item.from.slug, item]));
+    assert.equal(bySlug[strong.slug].state, 'linked');
+    assert.equal(bySlug[weak.slug].state, 'review');
+    assert.equal(bySlug[cross.slug].state, 'blocked');
+    assert.equal(bySlug[ambiguous.slug].state, 'blocked');
+    const review = { id: bySlug[weak.slug].id };
+    assert.equal((await post(path + '/link', review, 'http://example.test')).status, 403);
+    assert.equal((await post(path + '/link', { ...review, from: cross.slug })).status, 400);
+    assert.equal((await (await post(path + '/link', review)).json()).state, 'linked');
+    assert.equal((await (await post(path + '/link', review)).json()).state, 'linked');
+    assert.deepEqual(fixture.calls.filter(call => call.name === 'gbrain_add_link').map(call => call.arguments.from), [strong.slug, weak.slug]);
+    degraded = true;
+    edges.splice(edges.findIndex(row => row.from_slug === strong.slug), 1);
+    assert.equal((await post(path, { auto: true })).status, 202);
+    const partial = await until(async () => (await fetch(base + path)).json(), state => state.state !== 'running');
+    assert.equal(partial.state, 'partial');
+    assert.equal(partial.degraded, true);
+    assert.equal(partial.candidates.find(item => item.from.slug === strong.slug).state, 'review');
+    assert.equal((await post(path + '/link', review)).status, 404);
+  });
+
   test('automatic drain requires a strict local POST and stops at fresh zero', async t => {
     const fixture = await startFixture({ operations: {
       gbrain_run_doctor: { checks: [{ name: 'extract_atoms_backlog', status: 'ok', details: { backlog: 0 } }] },
@@ -374,10 +503,13 @@ if (process.argv.some(arg => ['--serve-fixture', '--serve-ring-fixture', '--serv
       method: 'PUT', headers: { Origin: base, 'Content-Type': 'application/json' },
       body: '{"transport":"stdio"}',
     })).status, 409);
-    assert.deepEqual(await fixture.submittedArgs(), [
+    const args = await fixture.submittedArgs();
+    assert.deepEqual(args.slice(0, -2), [
       'jobs', 'submit', 'extract-atoms-drain', '--params', '{"sourceId":"brain","window":120}',
       '--queue', 'default', '--max-attempts', '1', '--timeout-ms', '600000', '--max-waiting', '1',
     ]);
+    assert.equal(args.at(-2), '--idempotency-key');
+    assert.match(args.at(-1), /^atlas-atom-/);
     assert.equal((await setAuto(base, false)).status, 200);
     assert.equal((await autoStatus(base)).enabled, false);
     assert.equal((await drainStatus(base)).job.state, 'queued');
