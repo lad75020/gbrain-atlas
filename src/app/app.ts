@@ -1,5 +1,5 @@
-import { ChangeDetectionStrategy, Component, computed, DestroyRef, inject, OnInit, signal } from '@angular/core';
-import { DatePipe } from '@angular/common';
+import { ChangeDetectionStrategy, Component, computed, DestroyRef, inject, OnInit, signal, viewChild } from '@angular/core';
+import { DatePipe, NgTemplateOutlet } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { Subscription } from 'rxjs';
 import { BrainApi } from './brain-api';
@@ -13,6 +13,16 @@ import { createNodeColors } from './node-colors';
 import type { ConnectionNode, DateField, Detail, DiscoveryScan, Graph, Link, MalformedReport, PageTarget, RankedHubs, SearchResult, UpdateRange } from './models';
 
 type ThemePreference = 'system' | 'dark' | 'light';
+const ATLAS_TABS = [
+  { id: 'hubs', label: 'Hub Overview' },
+  { id: 'exact', label: 'Exact Rings' },
+  { id: 'ranked', label: 'Server-ranked hubs' },
+  { id: 'discovery', label: 'Find missing project links' },
+  { id: 'search', label: 'Search' },
+  { id: 'trash', label: 'Trash' },
+] as const;
+type AtlasTab = typeof ATLAS_TABS[number]['id'];
+
 const THEME_KEY = 'gbrain-atlas-theme';
 
 function savedTheme(): ThemePreference {
@@ -26,7 +36,7 @@ function savedTheme(): ThemePreference {
 
 @Component({
   selector: 'app-root',
-  imports: [DatePipe, FormsModule, OperationsHealth, Settings, PageRecovery],
+  imports: [DatePipe, NgTemplateOutlet, FormsModule, OperationsHealth, Settings, PageRecovery],
   templateUrl: './app.html',
   styleUrl: './app.css',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -46,12 +56,16 @@ export class App implements OnInit {
   readonly connectionError = signal('');
   private connectionRequest?: Subscription;
 
-  readonly showRanked = signal(false);
+  readonly tabs = ATLAS_TABS;
+  readonly activeTab = signal<AtlasTab>('hubs');
+  readonly focusedTab = signal<AtlasTab>('hubs');
+  private readonly recovery = viewChild.required(PageRecovery);
   readonly ranked = signal<RankedHubs | null>(null);
   readonly rankedError = signal('');
   readonly rankedScope = signal('project');
   private rankedRequest?: Subscription;
 
+  private discoveryOpened = false;
   readonly discoveryScan = signal<DiscoveryScan | null>(null);
   readonly discoveryError = signal('');
   readonly discoveryBusy = signal(false);
@@ -73,6 +87,7 @@ export class App implements OnInit {
   readonly loadingRemaining = signal(false);
   readonly linksLoading = signal(false);
   readonly linksError = signal('');
+  readonly detailError = signal('');
   readonly detailLoading = signal(false);
   readonly deleting = signal(false);
   readonly deleteError = signal('');
@@ -103,6 +118,8 @@ export class App implements OnInit {
   readonly error = signal('');
   readonly query = signal('');
   readonly searchResults = signal<SearchResult[] | null>(null);
+  readonly searchError = signal('');
+  private submittedQuery = '';
   readonly searchLoading = signal(false);
   readonly type = signal('All pages');
   readonly scale = signal(1);
@@ -113,6 +130,7 @@ export class App implements OnInit {
   private graphRequest?: Subscription;
   private linkRequest?: Subscription;
   private detailRequest?: Subscription;
+  private exactRange: UpdateRange = {};
   private activeFilter: { type: string; range: UpdateRange } = { type: 'All pages', range: {} };
   private readonly linksLoaded = signal(false);
   readonly categories = computed(() => ['All pages', ...this.availableTypes()]);
@@ -158,7 +176,7 @@ export class App implements OnInit {
       this.editRequest?.unsubscribe();
       this.connectionRequest?.unsubscribe();
       this.rankedRequest?.unsubscribe();
-      this.closeDiscovery();
+      this.stopDiscovery();
     });
   }
 
@@ -174,37 +192,39 @@ export class App implements OnInit {
   ngOnInit() { this.load(); }
 
   transportChanged() {
-    this.closeDiscovery();
+    this.stopDiscovery();
     this.discoveryScan.set(null);
     this.discoveryError.set('');
     this.rankedRequest?.unsubscribe();
-    this.showRanked.set(false);
+    this.discoveryOpened = false;
+    if (this.activeTab() === 'discovery') this.openDiscovery();
+    this.recovery().transportChanged(this.activeTab() === 'trash');
     this.healthVersion.update(version => version + 1);
     this.clearSelection();
     this.searchRequest?.unsubscribe();
     this.searchResults.set(null);
+    this.searchError.set('');
+    this.submittedQuery = '';
     this.searchLoading.set(false);
     this.notice.set('');
     this.graph.set({ pages: [], links: [], linkErrors: 0 });
     this.availableTypes.set([]);
     this.type.set('All pages');
-    if (this.dateError()) {
-      this.startDate.set(this.activeFilter.range.start ?? '');
-      this.endDate.set(this.activeFilter.range.end ?? '');
-      this.dateField.set(this.activeFilter.range.field ?? 'updated');
-    }
+    if (this.activeTab() === 'ranked') this.loadRanked();
     this.load();
   }
 
   load() {
-    if (this.dateError()) return;
     this.graphRequest?.unsubscribe();
     this.linkRequest?.unsubscribe();
     this.linksLoaded.set(false); this.linksLoading.set(false); this.linksError.set('');
     this.loadingRemaining.set(false);
     this.loading.set(true); this.error.set('');
     const type = this.type();
-    const range = { start: this.startDate(), end: this.endDate(), field: this.dateField() };
+    if (this.graphView() === 'exact' && !this.dateError()) {
+      this.exactRange = { start: this.startDate(), end: this.endDate(), field: this.dateField() };
+    }
+    const range = this.graphView() === 'exact' ? this.exactRange : {};
     this.activeFilter = { type, range };
     this.graph.set({ pages: [], links: [], linkErrors: 0 });
     let pagesDone = false;
@@ -285,7 +305,7 @@ export class App implements OnInit {
     this.resetEditor();
     this.reviewing.set(null);
     this.selected.set(null); this.detail.set(null); this.detailLoading.set(false);
-    this.focused.set(false); this.deleteError.set(''); this.historyError.set('');
+    this.focused.set(false); this.detailError.set(''); this.deleteError.set(''); this.historyError.set('');
   }
 
   openMalformed(dialog: HTMLDialogElement) {
@@ -358,6 +378,7 @@ export class App implements OnInit {
     this.connectionMode.set('connected');
     this.resetEditor();
     this.deleteError.set('');
+    this.detailError.set('');
     this.historyError.set('');
     if (replayCursor === undefined) {
       this.reviewing.set(forReview && sourceId !== undefined ? { slug, sourceId } : null);
@@ -388,7 +409,7 @@ export class App implements OnInit {
           historyLoadFailed();
           return;
         }
-        this.detail.set(null); this.detailLoading.set(false); this.error.set('Could not load this page.');
+        this.detail.set(null); this.detailLoading.set(false); this.detailError.set('Could not load this page.');
       },
     });
   }
@@ -396,7 +417,7 @@ export class App implements OnInit {
   pageRestored() {
     this.notice.set('Page restored to GBrain.');
     this.load();
-    if (this.query().trim()) this.search();
+    if (this.submittedQuery) this.runSearch(this.submittedQuery);
   }
 
   deleteSelected() {
@@ -412,7 +433,11 @@ export class App implements OnInit {
         if (this.selected() === slug) this.clearSelection();
         this.graphRequest?.unsubscribe(); this.linkRequest?.unsubscribe();
         this.graph.update(graph => ({ ...graph, pages: graph.pages.filter(p => p.slug !== slug || p.sourceId !== sourceId), links: graph.links.filter(l => l.from !== slug && l.to !== slug) }));
-        this.searchResults.update(results => results?.filter(result => this.resultSlug(result) !== slug) ?? null);
+        this.searchResults.update(results => results?.filter(result =>
+          this.resultSlug(result) !== slug || (result.source_id && result.source_id !== sourceId),
+        ) ?? null);
+        if (this.submittedQuery) this.runSearch(this.submittedQuery);
+        this.recovery().refreshTrash(this.activeTab() === 'trash');
         this.notice.set('Page deleted from GBrain.');
         this.loading.set(false); this.loadingRemaining.set(false); this.linksLoading.set(false);
         this.load();
@@ -427,27 +452,69 @@ export class App implements OnInit {
   }
 
   search() {
-    const q = this.query().trim();
+    this.submittedQuery = this.query().trim();
+    this.runSearch(this.submittedQuery);
+  }
+
+  private runSearch(q: string) {
     this.searchRequest?.unsubscribe();
+    this.searchError.set('');
     if (!q) { this.searchResults.set(null); this.searchLoading.set(false); return; }
     this.searchLoading.set(true);
     this.searchRequest = this.api.search(q).subscribe({
       next: response => { this.searchResults.set(response.results); this.searchLoading.set(false); },
-      error: () => { this.searchResults.set([]); this.searchLoading.set(false); this.error.set('Search failed. Try again.'); },
+      error: () => { this.searchLoading.set(false); this.searchError.set('Search failed. Try again.'); },
     });
   }
 
   resultSlug(result: SearchResult) { return result.slug || result.page_slug || ''; }
   chooseType(type: string) {
-    if (type !== this.type() && !this.dateError()) { this.type.set(type); this.clearSelection(); this.load(); }
+    if (type === this.type()) return;
+    this.type.set(type);
+    if (this.activeTab() === 'ranked') this.loadRanked();
+    else if (this.activeTab() === 'hubs' || this.activeTab() === 'exact') this.clearSelection();
+    this.load();
   }
   toggleLinkedPages() { this.linksOnly.update(value => !value); }
   toggleAllLinks() { this.showAllLinks.update(value => !value); }
-  setGraphView(view: 'hubs' | 'exact') {
-    if (this.graphView() === view) return;
-    this.graphView.set(view);
-    this.scale.set(1);
+  activateTab(tab: AtlasTab) {
+    this.focusedTab.set(tab);
+    if (tab === this.activeTab()) return;
+    this.activeTab.set(tab);
+    if (tab === 'hubs' || tab === 'exact') {
+      if (this.graphView() !== tab) {
+        this.graphView.set(tab);
+        this.scale.set(1);
+        this.load();
+      }
+    } else if (tab === 'ranked') this.loadRanked();
+    else if (tab === 'discovery') this.openDiscovery();
+    else if (tab === 'trash') this.recovery().openTrash();
   }
+
+  navigateTabs(event: KeyboardEvent) {
+    const current = this.tabs.findIndex(tab => tab.id === this.focusedTab());
+    const last = this.tabs.length - 1;
+    let next: number;
+    switch (event.key) {
+      case 'ArrowRight': next = current === last ? 0 : current + 1; break;
+      case 'ArrowLeft': next = current === 0 ? last : current - 1; break;
+      case 'Home': next = 0; break;
+      case 'End': next = last; break;
+      default: return;
+    }
+    event.preventDefault();
+    const tab = this.tabs[next].id;
+    this.focusedTab.set(tab);
+    (event.currentTarget as HTMLElement).querySelector<HTMLElement>('#tab-' + tab)?.focus();
+  }
+
+  resetTabFocus(event: FocusEvent) {
+    if (!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null)) {
+      this.focusedTab.set(this.activeTab());
+    }
+  }
+
   zoom(direction: 1 | -1) {
     this.scale.update(scale => {
       // Relative steps stay usable below the old floor and reverse without rounding.
@@ -458,7 +525,10 @@ export class App implements OnInit {
   reset() {
     this.scale.set(1); this.focused.set(false); this.linksOnly.set(false);
     this.showAllLinks.set(false);
-    if (this.type() !== 'All pages' || this.startDate() || this.endDate()) { this.type.set('All pages'); this.clearDates(); }
+    const typeChanged = this.type() !== 'All pages';
+    this.type.set('All pages');
+    if (this.graphView() === 'exact' && (this.startDate() || this.endDate())) this.clearDates();
+    else if (typeChanged) { this.clearSelection(); this.load(); }
   }
   focus() { if (this.selected()) { this.focused.set(true); this.scale.set(1); } }
   selectKey(event: KeyboardEvent, slug: string, sourceId: string) { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); this.select(slug, sourceId); } }
@@ -490,10 +560,8 @@ export class App implements OnInit {
     });
   }
 
-  toggleRanked() {
+  private loadRanked() {
     this.rankedRequest?.unsubscribe();
-    this.showRanked.update(show => !show);
-    if (!this.showRanked()) return;
     this.ranked.set(null);
     this.rankedError.set('');
     this.rankedScope.set(this.type() === 'All pages' ? 'project' : this.type());
@@ -503,56 +571,63 @@ export class App implements OnInit {
     });
   }
 
-  openDiscovery(dialog: HTMLDialogElement) {
-    if (dialog.open) return;
-    dialog.showModal();
-    this.discoveryError.set('');
-    this.loadDiscovery(dialog, 0);
+  private openDiscovery() {
+    if (this.discoveryOpened) return;
+    this.discoveryOpened = true;
+    this.loadDiscovery(0);
   }
 
-  closeDiscovery() {
+  private stopDiscovery() {
     clearTimeout(this.discoveryTimer);
     this.discoveryRequest?.unsubscribe();
     this.discoveryBusy.set(false);
   }
 
-  private showDiscovery(dialog: HTMLDialogElement, result: DiscoveryScan) {
+  private showDiscovery(result: DiscoveryScan) {
     this.discoveryScan.set(result);
+    this.discoveryError.set('');
     this.discoveryBusy.set(false);
-    if (dialog.open && result.state === 'running') {
-      this.discoveryTimer = setTimeout(() => this.loadDiscovery(dialog, 0), 750);
+    if (result.state === 'running') {
+      this.discoveryTimer = setTimeout(() => this.loadDiscovery(0), 750);
     }
   }
 
-  loadDiscovery(dialog: HTMLDialogElement, offset: number) {
-    this.discoveryRequest?.unsubscribe();
+  loadDiscovery(offset: number) {
+    if (this.discoveryBusy()) return;
+    this.discoveryBusy.set(true);
     this.discoveryRequest = this.api.discovery(offset).subscribe({
-      next: result => this.showDiscovery(dialog, result),
+      next: result => this.showDiscovery(result),
       error: response => {
-        this.discoveryScan.set(null);
-        if (response.status !== 404) this.discoveryError.set('Could not read discovery progress.');
+        this.discoveryBusy.set(false);
+        if (response.status === 404) {
+          this.discoveryScan.set(null);
+          this.discoveryError.set('');
+        } else {
+          this.discoveryError.set('Could not read discovery progress.');
+          if (this.discoveryScan()?.state === 'running') {
+            this.discoveryTimer = setTimeout(() => this.loadDiscovery(0), 3000);
+          }
+        }
       },
     });
   }
 
-  startDiscovery(dialog: HTMLDialogElement) {
+  startDiscovery() {
     if (this.discoveryBusy() || this.discoveryScan()?.state === 'running') return;
-    this.discoveryRequest?.unsubscribe();
     this.discoveryBusy.set(true);
     this.discoveryError.set('');
     this.discoveryRequest = this.api.startDiscovery(this.autoDiscovery()).subscribe({
-      next: result => this.showDiscovery(dialog, result),
+      next: result => this.showDiscovery(result),
       error: response => {
         this.discoveryBusy.set(false);
-        this.discoveryError.set(response.error?.error ?? 'Could not start discovery.');
-        if (response.status === 409) this.loadDiscovery(dialog, 0);
+        if (response.status === 409) this.loadDiscovery(0);
+        else this.discoveryError.set(response.error?.error ?? 'Could not start discovery.');
       },
     });
   }
 
   linkCandidate(id: string) {
-    if (this.discoveryBusy()) return;
-    this.discoveryRequest?.unsubscribe();
+    if (this.discoveryBusy() || this.discoveryScan()?.state === 'running') return;
     this.discoveryBusy.set(true);
     this.discoveryError.set('');
     this.discoveryRequest = this.api.linkCandidate(id).subscribe({

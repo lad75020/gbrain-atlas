@@ -2,13 +2,11 @@
   <aside class="sidebar" aria-label="Knowledge navigation">
     <div class="brand"><span class="brand-mark">✳</span><span>gbrain<span class="brand-light"> / atlas</span></span></div>
     <div class="workspace-label">WORKSPACE</div>
-    <button class="nav-item active" (click)="reset()"><span class="nav-icon">◉</span> Knowledge graph <span class="nav-tail">↗</span></button>
+    <button class="nav-item active" (click)="activateTab('hubs'); reset()"><span class="nav-icon">◉</span> Knowledge graph <span class="nav-tail">↗</span></button>
     @for (version of [healthVersion()]; track version) {
       <app-operations-health [malformedReview]="malformedReview()" />
     }
     <button class="outline" type="button" (click)="openMalformed(malformedDialog)">Review malformed items</button>
-    <button class="outline" type="button" (click)="recovery.openTrash()">Trash</button>
-    <app-page-recovery #recovery (restored)="pageRestored()" />
     <dialog #malformedDialog class="malformed-dialog" aria-labelledby="malformed-heading">
       <h2 id="malformed-heading">Malformed extraction items</h2>
       <p>The extractor reported malformed output. That does not necessarily mean the original page is damaged.</p>
@@ -28,81 +26,169 @@
       } @else { <p role="status">Loading extraction report…</p> }
       <button class="outline" type="button" autofocus (click)="malformedDialog.close()">Close</button>
     </dialog>
-    <div class="sidebar-separator"></div>
-    <div class="workspace-label">EXPLORE BY TYPE</div>
-    <nav aria-label="Page types">
-      @for (category of categories(); track category) {
-        <button class="nav-item category" [class.chosen]="type() === category" (click)="chooseType(category)">
-          <span class="type-dot" [style.background]="category === 'All pages' ? '#bdd6cd' : typeColor(category)"></span>
-          <span class="ellipsis">{{ category === 'All pages' ? 'All pages' : category }}</span>
-          @if (category === type()) { <span class="count">{{ shown().pages.length }}</span> }
-        </button>
-      }
-    </nav>
+    @if (activeTab() === 'hubs' || activeTab() === 'exact' || activeTab() === 'ranked') {
+      <div class="sidebar-separator"></div>
+      <div class="workspace-label">EXPLORE BY TYPE</div>
+      <nav aria-label="Page types">
+        @for (category of categories(); track category) {
+          <button class="nav-item category" [class.chosen]="type() === category" (click)="chooseType(category)">
+            <span class="type-dot" [style.background]="category === 'All pages' ? '#bdd6cd' : typeColor(category)"></span>
+            <span class="ellipsis">{{ category === 'All pages' ? 'All pages' : category }}</span>
+            @if (category === type() && activeTab() !== 'ranked') { <span class="count">{{ shown().pages.length }}</span> }
+          </button>
+        }
+      </nav>
+    }
   </aside>
 
   <main class="main">
-    <header class="topbar"><div class="breadcrumbs">Memory <span>/</span> <strong>Knowledge graph</strong></div><div class="top-right"><label class="theme-picker">Theme <select aria-label="Theme" [ngModel]="theme()" (ngModelChange)="chooseTheme($event)"><option value="system">System</option><option value="dark">Dark</option><option value="light">Light</option></select></label><span class="read-only">LOCAL EXPLORER</span><app-settings (transportChanged)="transportChanged()" /><span class="avatar">G</span></div></header>
-    <section class="workspace" aria-label="Graph explorer">
-      <div class="heading"><div><div class="eyebrow">YOUR KNOWLEDGE, CONNECTED</div><h1>Knowledge graph</h1><p>Explore the pages and relationships in your local brain.</p></div><div class="page-count"><strong>{{ shown().pages.length }}</strong><span>pages in view</span></div></div>
-      <div class="toolbar">
-        <form class="search" (submit)="$event.preventDefault(); search()" role="search">
-          <span aria-hidden="true">⌕</span><input aria-label="Search memory" placeholder="Search your memory..." [ngModel]="query()" (ngModelChange)="query.set($event)" name="query" /><kbd>↵</kbd>
-        </form>
-        <div class="toolbar-right"><span class="hint">SELECT A NODE TO EXPLORE</span><button class="outline" (click)="load()" [disabled]="loading()">↻ <span>Refresh</span></button></div>
+    <header class="topbar">
+      <h1>Knowledge graph</h1>
+      <div class="top-right">
+        <label class="theme-picker">Theme
+          <select [ngModel]="theme()" (ngModelChange)="chooseTheme($event)">
+            <option value="system">System</option>
+            <option value="dark">Dark</option>
+            <option value="light">Light</option>
+          </select>
+        </label>
+        <app-settings (transportChanged)="transportChanged()" />
       </div>
-      <fieldset class="date-filter" aria-describedby="date-range-error">
-        <legend>Date range (UTC)</legend>
-        <label>Filter by <select [ngModel]="dateField()" (ngModelChange)="setDateField($event)">
-          <option value="updated">Update date</option>
-          <option value="created" [disabled]="!supportsCreatedDate()">Created date</option>
-        </select></label>
-        <label>Start date <input type="date" [value]="startDate()" (change)="setDate('start', $any($event.target).value)" [attr.aria-invalid]="dateError() || null" /></label>
-        <label>End date <input type="date" [value]="endDate()" (change)="setDate('end', $any($event.target).value)" [attr.aria-invalid]="dateError() || null" /></label>
-        @if (startDate() || endDate()) { <button type="button" class="outline" (click)="clearDates()">Clear dates</button> }
-      </fieldset>
-      <div id="date-range-error" [hidden]="!dateError()" class="alert" role="alert">Start date must be on or before end date. The last valid filter is still shown.</div>
-      @if (error()) { <div class="alert" role="alert">{{ error() }} <button (click)="load()">Retry</button></div> }
+    </header>
+    <div class="workspace">
+      <div class="atlas-tabs" role="tablist" aria-label="Atlas views" (keydown)="navigateTabs($event)" (focusout)="resetTabFocus($event)">
+        @for (tab of tabs; track tab.id) {
+          <button type="button" class="outline" role="tab" [id]="'tab-' + tab.id"
+            [attr.aria-controls]="'panel-' + tab.id" [attr.aria-selected]="activeTab() === tab.id"
+            [tabIndex]="focusedTab() === tab.id ? 0 : -1" (click)="activateTab(tab.id)">{{ tab.label }}</button>
+        }
+      </div>
       @if (notice()) { <div class="graph-status" role="status">{{ notice() }}</div> }
+      @for (tab of tabs; track tab.id) {
+        <section role="tabpanel" [id]="'panel-' + tab.id" [attr.aria-labelledby]="'tab-' + tab.id"
+          [hidden]="activeTab() !== tab.id" tabindex="0">
+          @if (activeTab() === tab.id) {
+            @switch (tab.id) {
+              @case ('hubs') { <ng-container [ngTemplateOutlet]="graphPanel" /> }
+              @case ('exact') { <ng-container [ngTemplateOutlet]="graphPanel" /> }
+              @case ('ranked') {
+                <div class="atlas-panel">
+                  @if (rankedError()) { <p role="alert">{{ rankedError() }}</p> }
+                  @else if (ranked(); as result) {
+                    <p>Most-linked {{ rankedScope() === 'project' ? 'projects' : rankedScope() + ' pages' }} in GBrain, ranked by incoming + outgoing relationships. Neighbors are distinct pages. Mentions are excluded. Select a row to inspect it.</p>
+                    @if (result.coverage.state === 'behind') { <p role="status">Link extraction is behind; rankings may change as links are indexed.</p> }
+                    <div class="connections ranked-list">
+                      @for (hub of result.entities; track $index) {
+                        <button type="button" (click)="select(hub.slug, hub.source_id)">
+                          <span><strong>{{ hub.title }}</strong><small>{{ hub.source_id }}/{{ hub.slug }} · {{ hub.type }}</small>
+                          <small>{{ hub.neighbors }} neighbors · {{ hub.inbound }} incoming · {{ hub.outbound }} outgoing</small></span>
+                        </button>
+                      } @empty { <p>No ranked hubs.</p> }
+                    </div>
+                  } @else { <p role="status">Loading server-ranked hubs…</p> }
+                </div>
+              }
+              @case ('discovery') {
+                <div class="atlas-panel">
+                  <p>Searches currently readable projects, conversations, and concepts using ranked top-K results per project and page type. Held files or degraded search can leave gaps. Discovery and linking use the HTTP transport.</p>
+                  <div class="discovery-actions">
+                    <label><input type="checkbox" [ngModel]="autoDiscovery()" (ngModelChange)="autoDiscovery.set($event)"> Automatically link very high cosine matches with unique exact project evidence</label>
+                    <button type="button" class="outline" [disabled]="discoveryBusy() || discoveryScan()?.state === 'running'" (click)="startDiscovery()">Start scan</button>
+                  </div>
+                  @if (discoveryError()) { <p role="alert">{{ discoveryError() }}</p> }
+                  @if (discoveryScan(); as scan) {
+                    <div role="status">
+                      @switch (scan.state) {
+                        @case ('running') {
+                          @if (scan.total) {
+                            <p>Scanned {{ scan.completed }} of {{ scan.total }} projects. Checking candidates and links…</p>
+                            <progress [max]="scan.total" [value]="scan.completed" aria-label="Projects scanned"></progress>
+                          } @else { <p>Enumerating projects and readable pages…</p> }
+                        }
+                        @case ('partial') { <p>Partial results. Some searches, page checks, or link writes could not be confirmed.</p> }
+                        @case ('error') { <p>Discovery failed while reading the project or page inventory.</p> }
+                        @default { <p>Scan complete. {{ scan.count }} candidates.</p> }
+                      }
+                      @if (scan.degraded) { <p>Search reported held or degraded coverage.</p> }
+                      @if (scan.failedQueries || scan.skippedRows) { <p>{{ scan.failedQueries }} failed queries · {{ scan.skippedRows }} skipped or unverified rows</p> }
+                      @if (scan.limited) { <p>The review collection reached its candidate limit.</p> }
+                    </div>
+                    <ul class="discovery-candidates">
+                      @for (candidate of scan.candidates; track candidate.id) {
+                        <li>
+                          <strong>{{ candidate.from.title }} → {{ candidate.to.title }}</strong>
+                          <small>{{ candidate.from.source_id }}/{{ candidate.from.slug }} → {{ candidate.to.source_id }}/{{ candidate.to.slug }}</small>
+                          <small>{{ candidate.reason }} @if (candidate.cosine !== null) { · raw cosine {{ candidate.cosine }} }</small>
+                          @if (candidate.message) { <small>{{ candidate.message }}</small> }
+                          @if (candidate.state === 'review') {
+                            <button type="button" class="outline" [disabled]="discoveryBusy() || scan.state === 'running'" (click)="linkCandidate(candidate.id)">Link pages</button>
+                          }
+                        </li>
+                      }
+                    </ul>
+                    @if (scan.state !== 'running' && (scan.offset > 0 || scan.nextOffset !== null)) {
+                      <div class="pagination">
+                        <button type="button" [disabled]="discoveryBusy() || scan.offset === 0" (click)="loadDiscovery(scan.offset - 25)">Previous</button>
+                        <span>{{ scan.offset + 1 }}–{{ scan.offset + scan.candidates.length }} of {{ scan.count }}</span>
+                        @if (scan.nextOffset !== null) {
+                          <button type="button" [disabled]="discoveryBusy()" (click)="loadDiscovery(scan.nextOffset)">Next</button>
+                        }
+                      </div>
+                    }
+                  }
+                </div>
+              }
+              @case ('search') {
+                <form class="search" (submit)="$event.preventDefault(); search()" role="search">
+                  <input aria-label="Search memory" placeholder="Search your memory…" [ngModel]="query()" (ngModelChange)="query.set($event)" name="query" />
+                  <button class="outline" type="submit">Search</button>
+                </form>
+                @if (searchLoading()) { <p role="status">Searching…</p> }
+                @if (searchError()) { <p class="alert" role="alert">{{ searchError() }}</p> }
+                @if (searchResults(); as results) {
+                  <div class="results" aria-label="Search results">
+                    <div class="results-title" role="status">Search results · {{ results.length }}</div>
+                    @for (result of results; track $index) {
+                      <button class="result" (click)="select(resultSlug(result), result.source_id)" [disabled]="!resultSlug(result)"><strong>{{ result.title || resultSlug(result) }}</strong><small>{{ resultSlug(result) }}</small></button>
+                    } @empty { <p>No matching pages found.</p> }
+                  </div>
+                }
+              }
+              @case ('trash') {
+                <div class="atlas-panel"><ng-container [ngTemplateOutlet]="recovery.trashPanel()" /></div>
+              }
+            }
+          }
+        </section>
+      }
+    </div>
+
+    <ng-template #graphPanel>
+      <div class="toolbar">
+        <button type="button" class="outline" (click)="load()" [disabled]="loading()">↻ Refresh</button>
+      </div>
+      @if (graphView() === 'exact') {
+        <fieldset class="date-filter" aria-describedby="date-range-error">
+          <legend>Date range (UTC)</legend>
+          <label>Filter by <select [ngModel]="dateField()" (ngModelChange)="setDateField($event)">
+            <option value="updated">Update date</option>
+            <option value="created" [disabled]="!supportsCreatedDate()">Created date</option>
+          </select></label>
+          <label>Start date <input type="date" [value]="startDate()" (change)="setDate('start', $any($event.target).value)" [attr.aria-invalid]="dateError() || null" /></label>
+          <label>End date <input type="date" [value]="endDate()" (change)="setDate('end', $any($event.target).value)" [attr.aria-invalid]="dateError() || null" /></label>
+          @if (startDate() || endDate()) { <button type="button" class="outline" (click)="clearDates()">Clear dates</button> }
+        </fieldset>
+        <div id="date-range-error" [hidden]="!dateError()" class="alert" role="alert">Start date must be on or before end date. The last valid filter is still shown.</div>
+      }
+      @if (error()) { <div class="alert" role="alert">{{ error() }} <button (click)="load()">Retry</button></div> }
       @if (loadingRemaining()) { <div class="graph-status" role="status"><span class="spinner" aria-hidden="true"></span> Loading the rest of the pages…</div> }
       @if (linksLoading()) { <div class="graph-status" role="status"><span class="spinner" aria-hidden="true"></span> Loading connections… You can keep exploring pages.</div> }
       @if (linksError()) { <div class="alert" role="status">{{ linksError() }} <button (click)="retryLinks()">Retry links</button></div> }
       @if (graph().linkErrors && !linksLoading() && !linksError()) { <div class="alert" role="status">{{ graph().linkErrors }} page link lookups failed; this graph may be incomplete. <button (click)="retryLinks()">Retry links</button></div> }
-      @if (searchResults(); as results) {
-        <div class="results" aria-label="Search results"><div class="results-title"><span>Search results · {{ results.length }}</span><button aria-label="Close results" (click)="searchResults.set(null)">×</button></div>
-          @if (searchLoading()) { <p>Searching…</p> }
-          @for (result of results; track $index) {
-            <button class="result" (click)="select(resultSlug(result), result.source_id); searchResults.set(null)" [disabled]="!resultSlug(result)"><strong>{{ result.title || resultSlug(result) }}</strong><small>{{ resultSlug(result) }}</small></button>
-          } @empty { <p>No matching pages found.</p> }
-        </div>
-      }
-      <div class="graph-views" role="group" aria-label="Graph layout">
-        <button type="button" class="outline" [attr.aria-pressed]="graphView() === 'hubs'" (click)="setGraphView('hubs')">Hub overview</button>
-        <button type="button" class="outline" [attr.aria-pressed]="graphView() === 'exact'" (click)="setGraphView('exact')">Exact rings</button>
-        <button type="button" class="outline" [attr.aria-expanded]="showRanked()" (click)="toggleRanked()">Server-ranked hubs</button>
-        <button type="button" class="outline" (click)="openDiscovery(discoveryDialog)">Find missing project links</button>
-      </div>
-      @if (showRanked()) {
-        <section class="atlas-panel" aria-label="Server-ranked hubs">
-          @if (rankedError()) { <p role="alert">{{ rankedError() }}</p> }
-          @else if (ranked(); as result) {
-            <p>Most-linked {{ rankedScope() === 'project' ? 'projects' : rankedScope() + ' pages' }} in GBrain, ranked by incoming + outgoing relationships. Neighbors are distinct pages. Mentions are excluded. Select a row to inspect it.</p>
-            @if (result.coverage.state === 'behind') { <p role="status">Link extraction is behind; rankings may change as links are indexed.</p> }
-            <div class="connections ranked-list">
-              @for (hub of result.entities; track $index) {
-                <button type="button" (click)="select(hub.slug, hub.source_id)">
-                  <span><strong>{{ hub.title }}</strong><small>{{ hub.source_id }}/{{ hub.slug }} · {{ hub.type }}</small>
-                  <small>{{ hub.neighbors }} neighbors · {{ hub.inbound }} incoming · {{ hub.outbound }} outgoing</small></span>
-                </button>
-              } @empty { <p>No ranked hubs.</p> }
-            </div>
-          } @else { <p role="status">Loading server-ranked hubs…</p> }
-        </section>
-      }
       <div class="canvas-wrap">
         <div class="canvas-top"><div class="canvas-label"><span class="pulse"></span> LIVE GRAPH <span class="canvas-meta">· {{ layout().nodes.length }} NODES · {{ layout().edges.length }} LINKS</span></div><div class="canvas-actions"><button (click)="toggleLinkedPages()" [attr.aria-pressed]="linksOnly()" [class.active]="linksOnly()">Linked pages</button><button (click)="toggleAllLinks()" [attr.aria-pressed]="showAllLinks()" [class.active]="showAllLinks()">{{ overview() ? 'Show overview links' : 'Show all links' }}</button><button (click)="reset()">Reset view</button>@if (selected()) { <button (click)="focus()">Focus neighborhood</button> }</div></div>
         @if (loading()) { <div class="canvas-state" role="status"><span class="spinner" aria-hidden="true"></span> Loading pages…</div> }
-        @else if (!shown().pages.length) { <div class="canvas-state">No pages in this view. Try another date range or page type.</div> }
+        @else if (!shown().pages.length) { <div class="canvas-state">No pages in this view. {{ graphView() === 'exact' ? 'Try another date range or page type.' : 'Try another page type.' }}</div> }
         @else {
           <div class="graph-scroll">
           <svg class="graph" [attr.viewBox]="layout().viewBox"
@@ -145,7 +231,7 @@
           }
         </div><span class="canvas-meta">{{ shown().pages.length }} pages in view</span></div>
       </div>
-    </section>
+    </ng-template>
   </main>
 
   <aside class="inspector" aria-label="Page details">
@@ -169,6 +255,7 @@
         }
       </div>
     </div>
+    @if (detailError()) { <div class="inspector-status alert" role="alert">{{ detailError() }}</div> }
     @if (historyError()) { <div class="inspector-status alert" role="alert">{{ historyError() }}</div> }
     @if (deleting()) { <div class="inspector-status graph-status" role="status"><span class="spinner" aria-hidden="true"></span> Deleting page…</div> }
     @if (deleteError()) { <div class="inspector-status alert" role="alert">{{ deleteError() }}</div> }
@@ -233,56 +320,7 @@
           </div>
         }
       </div>
-    } @else { <div class="empty-inspector"><div class="empty-symbol">✳</div><h2>Nothing selected</h2><p>Choose a node in the graph to see its memory, details, and connections.</p></div> }
+    } @else { <div class="empty-inspector"><div class="empty-symbol">✳</div><h2>Nothing selected</h2><p>Choose a page to see its memory, details, and connections.</p></div> }
   </aside>
-  <dialog #discoveryDialog class="malformed-dialog" aria-labelledby="discovery-title" (close)="closeDiscovery()">
-    <h2 id="discovery-title">Missing project links</h2>
-    <p>Searches currently readable projects, conversations, and concepts using ranked top-K results per project and page type. Held files or degraded search can leave gaps. Discovery and linking use the HTTP transport.</p>
-    <div class="discovery-actions">
-      <label><input type="checkbox" [ngModel]="autoDiscovery()" (ngModelChange)="autoDiscovery.set($event)"> Automatically link very high cosine matches with unique exact project evidence</label>
-      <button type="button" class="outline" [disabled]="discoveryBusy() || discoveryScan()?.state === 'running'" (click)="startDiscovery(discoveryDialog)">Start scan</button>
-      <button type="button" class="outline" (click)="discoveryDialog.close()">Close</button>
-    </div>
-    @if (discoveryError()) { <p role="alert">{{ discoveryError() }}</p> }
-    @if (discoveryScan(); as scan) {
-      <div role="status">
-        @switch (scan.state) {
-          @case ('running') {
-            @if (scan.total) {
-              <p>Scanned {{ scan.completed }} of {{ scan.total }} projects. Checking candidates and links…</p>
-              <progress [max]="scan.total" [value]="scan.completed" aria-label="Projects scanned"></progress>
-            } @else { <p>Enumerating projects and readable pages…</p> }
-          }
-          @case ('partial') { <p>Partial results. Some searches, page checks, or link writes could not be confirmed.</p> }
-          @case ('error') { <p>Discovery failed while reading the project or page inventory.</p> }
-          @default { <p>Scan complete. {{ scan.count }} candidates.</p> }
-        }
-        @if (scan.degraded) { <p>Search reported held or degraded coverage.</p> }
-        @if (scan.failedQueries || scan.skippedRows) { <p>{{ scan.failedQueries }} failed queries · {{ scan.skippedRows }} skipped or unverified rows</p> }
-        @if (scan.limited) { <p>The review collection reached its candidate limit.</p> }
-      </div>
-      <ul class="discovery-candidates">
-        @for (candidate of scan.candidates; track candidate.id) {
-          <li>
-            <strong>{{ candidate.from.title }} → {{ candidate.to.title }}</strong>
-            <small>{{ candidate.from.source_id }}/{{ candidate.from.slug }} → {{ candidate.to.source_id }}/{{ candidate.to.slug }}</small>
-            <small>{{ candidate.reason }} @if (candidate.cosine !== null) { · raw cosine {{ candidate.cosine }} }</small>
-            @if (candidate.message) { <small>{{ candidate.message }}</small> }
-            @if (candidate.state === 'review') {
-              <button type="button" class="outline" [disabled]="discoveryBusy()" (click)="linkCandidate(candidate.id)">Link pages</button>
-            }
-          </li>
-        }
-      </ul>
-      @if (scan.state !== 'running' && (scan.offset > 0 || scan.nextOffset !== null)) {
-        <div class="pagination">
-          <button type="button" [disabled]="discoveryBusy() || scan.offset === 0" (click)="loadDiscovery(discoveryDialog, scan.offset - 25)">Previous</button>
-          <span>{{ scan.offset + 1 }}–{{ scan.offset + scan.candidates.length }} of {{ scan.count }}</span>
-          @if (scan.nextOffset !== null) {
-            <button type="button" [disabled]="discoveryBusy()" (click)="loadDiscovery(discoveryDialog, scan.nextOffset)">Next</button>
-          }
-        </div>
-      }
-    }
-  </dialog>
+  <app-page-recovery #recovery (restored)="pageRestored()" />
 </div>

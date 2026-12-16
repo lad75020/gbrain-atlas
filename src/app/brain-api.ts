@@ -50,10 +50,10 @@ export class BrainApi {
     // The server can read the last tracked job before probing the live queue.
     return this.http.get<AtomDrainStatus>('/api/operations/atom-drain', { timeout: 11000 });
   }
-  atomBacklog(fresh = false) {
+  atomBacklog() {
     // Allow the server's bounded Doctor read to complete before the browser times out.
     return this.http.get<{ backlog: number | null }>('/api/operations/atom-drain/backlog', {
-      params: fresh ? { fresh: '1' } : {}, timeout: 32_000,
+      timeout: 32_000,
     });
   }
   setAutoAtomDrain(enabled: boolean) {

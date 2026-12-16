@@ -278,8 +278,10 @@ if (process.argv.some(arg => ['--serve-fixture', '--serve-ring-fixture', '--serv
       { source: '/private/transcript.jsonl', reason: 'malformed model output: fixture' },
     ] },
   }] : [] }, repair: { delayMs: 5000 }, extraPages, operations: {
+    gbrain_search: () => [{ ...project, score: 1 }],
     ...(connectionsFixture ? {
-      gbrain_list_pages: args => extraPages.filter(page => !args.type || page.type === args.type)
+      gbrain_list_pages: args => extraPages.filter(page => (!args.type || page.type === args.type) &&
+        (!args.slug_prefix || page.slug.startsWith(args.slug_prefix)))
         .slice(args.offset ?? 0, (args.offset ?? 0) + (args.limit ?? 100)),
       gbrain_get_page: args => extraPages.find(page => page.slug === args.slug) ?? { error: 'page_not_found' },
       gbrain_get_links: args => discoveredEdges.filter(edge => edge.from_slug === args.slug),
@@ -294,7 +296,8 @@ if (process.argv.some(arg => ['--serve-fixture', '--serve-ring-fixture', '--serv
     } : {}),
     ...(malformedFixture ? {
       gbrain_list_pages: args => [reviewPage, later, ...extraPages]
-        .filter(page => !page.deleted_at || args.include_deleted).slice(args.offset ?? 0, (args.offset ?? 0) + (args.limit ?? 100)),
+        .filter(page => (!page.deleted_at || args.include_deleted) && (!args.type || page.type === args.type) &&
+          (!args.slug_prefix || page.slug.startsWith(args.slug_prefix))).slice(args.offset ?? 0, (args.offset ?? 0) + (args.limit ?? 100)),
       gbrain_get_versions: () => [{ page_id: 700, snapshot_at: sample.updated_at, title: 'Earlier fixture title' }],
       gbrain_restore_page: args => {
         if (args.slug !== sample.slug || args.source_id !== sample.source_id || args.expected_revision !== reviewPage.revision || !reviewPage.deleted_at) return { error: 'wrong tombstone' };
@@ -303,7 +306,7 @@ if (process.argv.some(arg => ['--serve-fixture', '--serve-ring-fixture', '--serv
       },
       gbrain_get_page: args => {
         if (args.slug === sample.slug && (reviewPage && !reviewPage.deleted_at || args.include_deleted)) return reviewPage;
-        return { error: 'page_not_found' };
+        return [later, ...extraPages].find(page => page.slug === args.slug) ?? { error: 'page_not_found' };
       },
       gbrain_edit_page: args => {
         const [edit] = args.edits;

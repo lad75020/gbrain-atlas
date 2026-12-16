@@ -105,9 +105,6 @@ export class OperationsHealth {
   private readonly pending = signal(true);
   private readonly refreshHealth = new Subject<void>();
   private readonly refreshDrain = new Subject<void>();
-  private readonly refreshBacklog = new Subject<void>();
-  readonly checkingBacklog = signal(false);
-  readonly backlogReviewMessage = signal('');
   readonly atomBacklog = signal<{ backlog: number | null } | null>(null);
   private readonly drain = signal<AtomDrainStatus | null>(null);
 
@@ -246,22 +243,10 @@ export class OperationsHealth {
       this.refreshingAfterRepair.set(false);
     });
 
-    this.refreshBacklog.pipe(
-      startWith(undefined),
-      switchMap(() => timer(0, 5000).pipe(
-        exhaustMap(tick => this.api.atomBacklog(tick === 0 && this.checkingBacklog())
-          .pipe(catchError(() => of({ backlog: null })))),
-      )),
+    timer(0, 5000).pipe(
+      exhaustMap(() => this.api.atomBacklog().pipe(catchError(() => of({ backlog: null })))),
       takeUntilDestroyed(),
-    ).subscribe(result => {
-      this.atomBacklog.set(result);
-      if (this.checkingBacklog()) {
-        this.checkingBacklog.set(false);
-        this.backlogReviewMessage.set(result.backlog === null ? 'GBrain could not confirm the backlog.' :
-          result.backlog === 0 ? 'GBrain found no items awaiting atom extraction.' :
-            `GBrain found ${result.backlog} ${result.backlog === 1 ? 'item' : 'items'} awaiting atom extraction.`);
-      }
-    });
+    ).subscribe(result => this.atomBacklog.set(result));
 
     this.refreshDrain.pipe(
       startWith(undefined),
@@ -301,13 +286,6 @@ export class OperationsHealth {
         this.refreshHealth.next();
       }
     });
-  }
-
-  checkAtomBacklog() {
-    if (this.checkingBacklog()) return;
-    this.checkingBacklog.set(true);
-    this.backlogReviewMessage.set('Checking with GBrain…');
-    this.refreshBacklog.next();
   }
 
   runStalePageRepair() {

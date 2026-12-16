@@ -54,9 +54,6 @@
       <br />{{ autoDrain()?.enabled ? 'Link and timeline passes remaining' : 'Link and timeline passes at last check' }} · {{ autoDrain()?.linkBacklog }}
     }
   </p>
-  <button class="operation-action" type="button" [disabled]="checkingBacklog()"
-    aria-describedby="atom-review-status" (click)="checkAtomBacklog()">Check atom backlog</button>
-  <p class="operation-status" id="atom-review-status" role="status">{{ backlogReviewMessage() }}</p>
   <p class="operation-status drain-status" id="atom-drain-status" role="status" aria-atomic="true"
     [attr.data-state]="drainJob()?.state">
     @if (drainJob()?.state === 'running' || autoDrain()?.operation === 'links') {

@@ -25,7 +25,7 @@ Search queries GBrain's indexed memory; it is separate from the server-backed pa
 3. Connections load in the background and make the most connected pages larger and more central. Select `Show all links` to reveal lines as connections arrive, or `Linked pages` to hide unconnected pages after loading.
 4. Select `Reset view` to clear the filters, focus and zoom.
 
-In **Date range (UTC)**, choose **Update date** or **Created date** to set which timestamp the calendars use. Both dates are inclusive and either can be blank. Changing the field or a date refreshes pages and connections automatically; **Clear dates** removes the bounds. A spinner identifies which stage is still loading.
+In **Exact Rings**, choose **Update date** or **Created date** under **Date range (UTC)**. Both dates are inclusive and either can be blank. Changes refresh Exact Rings only; switching tabs keeps your dates without filtering other views. **Clear dates** removes the bounds.
 
 **Expected result:** Pages appear as nodes, and requested links between visible pages appear as directed lines.
 
@@ -40,13 +40,13 @@ In **Date range (UTC)**, choose **Update date** or **Created date** to set which
 
 ### Delete a page
 
-Open the page in the inspector, select the trash icon, and confirm the page name. Atlas removes the page from the graph after verifying GBrain's soft delete. Cancel leaves it untouched. GBrain supports recovery through `restore_page` within 72 hours; Atlas does not purge pages.
+Open the page in the inspector, select the trash icon, and confirm the page name. Atlas removes the page from the graph after verifying GBrain's soft delete. Cancel leaves it untouched. To recover a page within 72 hours, open the **Trash** tab and choose **Restore**. Atlas does not purge pages.
 
 ### Search memory
 
-1. Enter text in `Search your memory...` and press Enter.
+1. Open the **Search** tab, enter a query, and press Enter or select **Search**.
 2. Select a result with a page slug to inspect it. A result without a slug is disabled.
-3. Select `Close results` to dismiss the result list.
+3. Switch tabs to leave Search. Your results remain available when you return.
 
 **Expected result:** Up to 25 results are requested from GBrain; selecting one shows its details and may extend the current graph. Source: `server/index.mjs:50-55`, `src/app/app.ts:94-104`, `src/app/app.html:25-39`.
 
