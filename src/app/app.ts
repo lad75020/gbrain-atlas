@@ -49,9 +49,7 @@ export class App implements OnInit {
   readonly connectionFilter = signal('any');
   readonly connectionType = signal('');
   readonly connections = signal<ConnectionNode[] | null>(null);
-  readonly connectionOffset = signal(0);
-  readonly previousConnections = (offset: number) => Math.max(0, offset - 50);
-  readonly nextConnections = (offset: number) => offset + 50;
+  readonly connectionIndex = signal(0);
   readonly connectionBusy = signal(false);
   readonly connectionError = signal('');
   private connectionRequest?: Subscription;
@@ -79,6 +77,7 @@ export class App implements OnInit {
   readonly effectiveTheme = computed(() => this.theme() === 'system' ? (this.systemIsDark() ? 'dark' : 'light') : this.theme());
   readonly graph = signal<Graph>({ pages: [], links: [], linkErrors: 0 });
   readonly detail = signal<Detail | null>(null);
+  readonly tagIndex = signal(0);
   readonly selected = signal<string | null>(null);
   readonly focused = signal(false);
   readonly linksOnly = signal(false);
@@ -107,6 +106,10 @@ export class App implements OnInit {
   private readonly forwardTarget = computed(() => historyTarget(this.history(), 1, false));
   readonly canGoBack = computed(() => !this.historyBusy() && !!this.backTarget());
   readonly canGoForward = computed(() => !this.historyBusy() && !!this.forwardTarget());
+  readonly canOpenVersionHistory = computed(() => {
+    const item = this.detail();
+    return !!item && this.selected() === item.page.slug && !this.detailLoading() && !this.deleting();
+  });
   private reportRequest?: Subscription;
   private editRequest?: Subscription;
   readonly notice = signal('');
@@ -125,7 +128,6 @@ export class App implements OnInit {
   readonly scale = signal(1);
   readonly graphView = signal<'hubs' | 'exact'>('hubs');
   readonly availableTypes = signal<string[]>([]);
-  readonly healthVersion = signal(0);
   private searchRequest?: Subscription;
   private graphRequest?: Subscription;
   private linkRequest?: Subscription;
@@ -190,29 +192,6 @@ export class App implements OnInit {
   }
 
   ngOnInit() { this.load(); }
-
-  transportChanged() {
-    this.stopDiscovery();
-    this.discoveryScan.set(null);
-    this.discoveryError.set('');
-    this.rankedRequest?.unsubscribe();
-    this.discoveryOpened = false;
-    if (this.activeTab() === 'discovery') this.openDiscovery();
-    this.recovery().transportChanged(this.activeTab() === 'trash');
-    this.healthVersion.update(version => version + 1);
-    this.clearSelection();
-    this.searchRequest?.unsubscribe();
-    this.searchResults.set(null);
-    this.searchError.set('');
-    this.submittedQuery = '';
-    this.searchLoading.set(false);
-    this.notice.set('');
-    this.graph.set({ pages: [], links: [], linkErrors: 0 });
-    this.availableTypes.set([]);
-    this.type.set('All pages');
-    if (this.activeTab() === 'ranked') this.loadRanked();
-    this.load();
-  }
 
   load() {
     this.graphRequest?.unsubscribe();
@@ -300,6 +279,7 @@ export class App implements OnInit {
   }
 
   private clearSelection() {
+    this.tagIndex.set(0);
     this.clearConnections();
     this.detailRequest?.unsubscribe();
     this.resetEditor();
@@ -365,14 +345,26 @@ export class App implements OnInit {
     this.loadDetail(slug, sourceId, forReview);
   }
 
+  navigateTag(direction: -1 | 1) {
+    if (this.detailLoading()) return;
+    const next = this.tagIndex() + direction;
+    if (next >= 0 && next < (this.detail()?.page.tags.length ?? 0)) this.tagIndex.set(next);
+  }
+
   navigateHistory(direction: -1 | 1) {
     if (this.historyBusy()) return;
     const target = direction === -1 ? this.backTarget() : this.forwardTarget();
     if (target) this.loadDetail(target.page.slug, target.page.sourceId, false, target.cursor);
   }
 
+  openVersionHistory() {
+    const item = this.detail();
+    if (item && this.canOpenVersionHistory()) this.recovery().openHistory(item.page, item.page.title);
+  }
+
   private loadDetail(slug: string, sourceId: string | undefined, forReview: boolean, replayCursor?: number) {
     if (this.editBusy() || this.deleting()) return;
+    this.tagIndex.set(0);
     this.detailRequest?.unsubscribe();
     this.clearConnections();
     this.connectionMode.set('connected');
@@ -538,7 +530,12 @@ export class App implements OnInit {
     this.connectionBusy.set(false);
     this.connections.set(null);
     this.connectionError.set('');
-    this.connectionOffset.set(0);
+    this.connectionIndex.set(0);
+  }
+
+  navigateConnection(direction: -1 | 1) {
+    const next = this.connectionIndex() + direction;
+    if (next >= 0 && next < (this.connections()?.length ?? 0)) this.connectionIndex.set(next);
   }
 
   loadConnections(target: PageTarget) {
@@ -554,7 +551,7 @@ export class App implements OnInit {
       complete: () => { this.connections.update(current => current ?? []); this.connectionBusy.set(false); },
       error: response => {
         const message = response.message ?? 'Connections could not be loaded.';
-        this.connectionError.set(this.connections()?.length ? `${message} The pages below are a partial result.` : message);
+        this.connectionError.set(this.connections()?.length ? `${message} The results below are incomplete.` : message);
         this.connectionBusy.set(false);
       },
     });

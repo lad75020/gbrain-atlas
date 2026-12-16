@@ -61,12 +61,14 @@
     }
     {{ drainMessage() }}
   </p>
-  <button class="operation-action" type="button" [disabled]="repairDisabled()"
-    aria-describedby="stale-repair-status" (click)="runStalePageRepair()">
-    @if (repairBusy()) {
-      <span class="spinner" aria-hidden="true"></span>
-    }
-    Repair pages
-  </button>
+  @if (hasRepairWarnings()) {
+    <button class="operation-action" type="button" [disabled]="repairDisabled()"
+      aria-describedby="stale-repair-status" (click)="runStalePageRepair()">
+      @if (repairBusy()) {
+        <span class="spinner" aria-hidden="true"></span>
+      }
+      Repair pages
+    </button>
+  }
   <p class="operation-status" id="stale-repair-status" role="status" aria-atomic="true">{{ repairMessage() }}</p>
 </section>

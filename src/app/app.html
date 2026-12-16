@@ -1,12 +1,10 @@
 <div class="shell" [attr.data-theme]="effectiveTheme()">
   <aside class="sidebar" aria-label="Knowledge navigation">
     <div class="brand"><span class="brand-mark">✳</span><span>gbrain<span class="brand-light"> / atlas</span></span></div>
-    <div class="workspace-label">WORKSPACE</div>
-    <button class="nav-item active" (click)="activateTab('hubs'); reset()"><span class="nav-icon">◉</span> Knowledge graph <span class="nav-tail">↗</span></button>
-    @for (version of [healthVersion()]; track version) {
-      <app-operations-health [malformedReview]="malformedReview()" />
+    <app-operations-health #health [malformedReview]="malformedReview()" />
+    @if (health.hasReviewableMalformed()) {
+      <button class="outline" type="button" (click)="openMalformed(malformedDialog)">Review malformed items</button>
     }
-    <button class="outline" type="button" (click)="openMalformed(malformedDialog)">Review malformed items</button>
     <dialog #malformedDialog class="malformed-dialog" aria-labelledby="malformed-heading">
       <h2 id="malformed-heading">Malformed extraction items</h2>
       <p>The extractor reported malformed output. That does not necessarily mean the original page is damaged.</p>
@@ -41,9 +39,9 @@
     }
   </aside>
 
-  <main class="main">
+  <main class="main" [class.ranked-view]="activeTab() === 'ranked'">
     <header class="topbar">
-      <h1>Knowledge graph</h1>
+      <h1 class="visually-hidden">GBrain Atlas</h1>
       <div class="top-right">
         <label class="theme-picker">Theme
           <select [ngModel]="theme()" (ngModelChange)="chooseTheme($event)">
@@ -52,7 +50,7 @@
             <option value="light">Light</option>
           </select>
         </label>
-        <app-settings (transportChanged)="transportChanged()" />
+        <app-settings />
       </div>
     </header>
     <div class="workspace">
@@ -72,7 +70,7 @@
               @case ('hubs') { <ng-container [ngTemplateOutlet]="graphPanel" /> }
               @case ('exact') { <ng-container [ngTemplateOutlet]="graphPanel" /> }
               @case ('ranked') {
-                <div class="atlas-panel">
+                <div class="atlas-panel ranked-panel">
                   @if (rankedError()) { <p role="alert">{{ rankedError() }}</p> }
                   @else if (ranked(); as result) {
                     <p>Most-linked {{ rankedScope() === 'project' ? 'projects' : rankedScope() + ' pages' }} in GBrain, ranked by incoming + outgoing relationships. Neighbors are distinct pages. Mentions are excluded. Select a row to inspect it.</p>
@@ -164,21 +162,25 @@
     </div>
 
     <ng-template #graphPanel>
-      <div class="toolbar">
-        <button type="button" class="outline" (click)="load()" [disabled]="loading()">↻ Refresh</button>
-      </div>
       @if (graphView() === 'exact') {
-        <fieldset class="date-filter" aria-describedby="date-range-error">
-          <legend>Date range (UTC)</legend>
-          <label>Filter by <select [ngModel]="dateField()" (ngModelChange)="setDateField($event)">
-            <option value="updated">Update date</option>
-            <option value="created" [disabled]="!supportsCreatedDate()">Created date</option>
-          </select></label>
-          <label>Start date <input type="date" [value]="startDate()" (change)="setDate('start', $any($event.target).value)" [attr.aria-invalid]="dateError() || null" /></label>
-          <label>End date <input type="date" [value]="endDate()" (change)="setDate('end', $any($event.target).value)" [attr.aria-invalid]="dateError() || null" /></label>
-          @if (startDate() || endDate()) { <button type="button" class="outline" (click)="clearDates()">Clear dates</button> }
-        </fieldset>
+        <div class="exact-toolbar">
+          <fieldset class="date-filter" aria-describedby="date-range-error">
+            <legend>Date range (UTC)</legend>
+            <label>Filter by <select [ngModel]="dateField()" (ngModelChange)="setDateField($event)">
+              <option value="updated">Update date</option>
+              <option value="created" [disabled]="!supportsCreatedDate()">Created date</option>
+            </select></label>
+            <label>Start date <input type="date" [value]="startDate()" (change)="setDate('start', $any($event.target).value)" [attr.aria-invalid]="dateError() || null" /></label>
+            <label>End date <input type="date" [value]="endDate()" (change)="setDate('end', $any($event.target).value)" [attr.aria-invalid]="dateError() || null" /></label>
+            @if (startDate() || endDate()) { <button type="button" class="outline" (click)="clearDates()">Clear dates</button> }
+          </fieldset>
+          <button type="button" class="outline" (click)="load()" [disabled]="loading()">↻ Refresh</button>
+        </div>
         <div id="date-range-error" [hidden]="!dateError()" class="alert" role="alert">Start date must be on or before end date. The last valid filter is still shown.</div>
+      } @else {
+        <div class="toolbar">
+          <button type="button" class="outline" (click)="load()" [disabled]="loading()">↻ Refresh</button>
+        </div>
       }
       @if (error()) { <div class="alert" role="alert">{{ error() }} <button (click)="load()">Retry</button></div> }
       @if (loadingRemaining()) { <div class="graph-status" role="status"><span class="spinner" aria-hidden="true"></span> Loading the rest of the pages…</div> }
@@ -243,6 +245,9 @@
         <button type="button" class="outline history-button" aria-label="Forward" title="Forward" (click)="navigateHistory(1)" [disabled]="!canGoForward()">
           <span aria-hidden="true">→</span>
         </button>
+        <button type="button" class="outline history-button" aria-label="Version history" title="Version history" (click)="openVersionHistory()" [disabled]="!canOpenVersionHistory()">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4v5h5M3 9a9 9 0 1 1 0 6m9-7v5l3 2" /></svg>
+        </button>
         @if (detail()?.revision && selected() === detail()?.page?.slug && !detailLoading()) {
           @if (reviewing()) {
             <button type="button" class="outline" aria-label="Edit page" title="Edit page" (click)="beginEdit()" [disabled]="editBusy() || deleting() || draft() !== null">
@@ -265,7 +270,22 @@
     @else if (detail(); as item) {
       <div class="inspector-content"><div class="page-type"><span class="type-dot" [style.background]="typeColor(item.page.type)"></span>{{ item.page.type }}</div><h2>{{ item.page.title }}</h2><div class="slug">{{ item.page.slug }}</div>
         <div class="meta"><div><span>Source</span><strong>{{ item.page.sourceId }}</strong></div><div><span>Created (UTC)</span><strong>{{ item.page.createdAt ? (item.page.createdAt | date:'mediumDate':'UTC') : 'Unknown' }}</strong></div><div><span>Updated (UTC)</span><strong>{{ item.page.updatedAt ? (item.page.updatedAt | date:'mediumDate':'UTC') : 'Unknown' }}</strong></div></div>
-        @if (item.page.tags.length) { <div class="section-heading">TAGS</div><div class="tags">@for (tag of item.page.tags; track tag) { <span>{{ tag }}</span> }</div> }
+        @if (item.page.tags.length) {
+          <div class="section-heading">TAGS</div>
+          <div class="tags">
+            @if (item.page.tags.length > 1) {
+              <button type="button" class="outline history-button" aria-label="Previous tag" title="Previous tag" (click)="navigateTag(-1)" [disabled]="tagIndex() === 0">
+                <span aria-hidden="true">←</span>
+              </button>
+            }
+            <span class="tag" aria-live="polite">{{ item.page.tags[tagIndex()] }}</span>
+            @if (item.page.tags.length > 1) {
+              <button type="button" class="outline history-button" aria-label="Next tag" title="Next tag" (click)="navigateTag(1)" [disabled]="tagIndex() >= item.page.tags.length - 1">
+                <span aria-hidden="true">→</span>
+              </button>
+            }
+          </div>
+        }
         @if (draft() !== null) {
           <form class="page-editor" (ngSubmit)="saveEdit()">
             <label for="page-markdown">Page Markdown</label>
@@ -276,18 +296,19 @@
         } @else {
           <div class="section-heading">MEMORY</div><div class="memory-text">{{ item.page.content || 'No text content for this page.' }}</div>
         }
-        <button class="outline" type="button" (click)="recovery.openHistory(item.page, item.page.title)">Version History</button>
-        <div class="section-heading">CONNECTIONS</div>
+        <div class="section-heading connections-heading">
+          CONNECTIONS
+          <button type="button" class="outline history-button" aria-label="Load connections" title="Load connections" [disabled]="connectionBusy() || (connectionFilter() === 'exact' && !connectionType().trim())" (click)="loadConnections(item.page)">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4" /></svg>
+          </button>
+        </div>
         <div class="traversal-controls">
           @if (item.page.type === 'project') {
             <label>Scope <select [ngModel]="connectionMode()" (ngModelChange)="connectionMode.set($event); clearConnections()">
               <option value="connected">Connected pages</option><option value="descendants">Project descendants</option>
             </select></label>
           }
-          @if (connectionMode() === 'descendants') {
-            <p>Follows project links to conversations and concepts, then atom provenance, with no depth or degree limit.</p>
-          } @else {
-            <p>Follows every matching link in the chosen direction. Results may include unrelated branches.</p>
+          @if (connectionMode() !== 'descendants') {
             <label>Depth <input [ngModel]="connectionDepth()" (ngModelChange)="connectionDepth.set($event); clearConnections()" placeholder="1 or all"></label>
           }
           <label>Direction <select [ngModel]="connectionDirection()" (ngModelChange)="connectionDirection.set($event); clearConnections()">
@@ -299,25 +320,38 @@
           @if (connectionFilter() === 'exact') {
             <label>Exact type <input [ngModel]="connectionType()" (ngModelChange)="connectionType.set($event); clearConnections()"></label>
           }
-          <button type="button" class="outline" [disabled]="connectionBusy() || (connectionFilter() === 'exact' && !connectionType().trim())" (click)="loadConnections(item.page)">Load connections</button>
+          <p>
+            @if (connectionMode() === 'descendants') {
+              Follows project links to conversations and concepts, then atom provenance, with no depth or degree limit.
+            } @else {
+              Follows all matching links in the chosen direction and may include unrelated branches.
+            }
+          </p>
         </div>
         @if (connectionBusy()) { <p role="status">Reading connections… Results appear as they are found.</p> }
         @if (connectionError()) { <p role="alert">{{ connectionError() }}</p> }
         @if (connections(); as nodes) {
           <div class="connections">
             <p>{{ nodes.length }} {{ connectionMode() === 'descendants' ? 'descendants' : 'connected pages' }}</p>
-            @for (node of nodes.slice(connectionOffset(), connectionOffset() + 50); track $index) {
+            @if (nodes[connectionIndex()]; as node) {
               <button type="button" (click)="select(node.slug, node.source_id)">
                 <span class="connection-icon">↗</span><span><strong>{{ node.slug }}</strong>
                 <small>{{ node.source_id }} · depth {{ node.depth }} · {{ node.via }} · {{ node.type || 'untyped' }}</small>
                 @if (node.source) { <small>{{ node.source }}</small> }</span>
               </button>
             }
-            <div class="pagination">
-              <button type="button" [disabled]="connectionOffset() === 0" (click)="connectionOffset.update(previousConnections)">Previous</button>
-              <button type="button" [disabled]="connectionOffset() + 50 >= nodes.length" (click)="connectionOffset.update(nextConnections)">Next</button>
-            </div>
           </div>
+          @if (nodes.length) {
+            <div class="connection-pagination">
+              <button type="button" class="outline history-button" aria-label="Previous connection" title="Previous connection" [disabled]="connectionIndex() === 0" (click)="navigateConnection(-1)">
+                <span aria-hidden="true">←</span>
+              </button>
+              <span aria-live="polite">{{ connectionIndex() + 1 }} / {{ nodes.length }}</span>
+              <button type="button" class="outline history-button" aria-label="Next connection" title="Next connection" [disabled]="connectionIndex() >= nodes.length - 1" (click)="navigateConnection(1)">
+                <span aria-hidden="true">→</span>
+              </button>
+            </div>
+          }
         }
       </div>
     } @else { <div class="empty-inspector"><div class="empty-symbol">✳</div><h2>Nothing selected</h2><p>Choose a page to see its memory, details, and connections.</p></div> }

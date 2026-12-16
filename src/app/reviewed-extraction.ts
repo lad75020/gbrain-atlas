@@ -30,3 +30,13 @@ export function reviewedExtractionChecks(
   });
   return checks;
 }
+
+export function hasReviewableMalformed(
+  checks: HealthCheck[], healthAfterReadFailure?: HealthCheck,
+): boolean {
+  const sources = healthAfterReadFailure ? [...checks, healthAfterReadFailure] : checks;
+  return sources.some(check => {
+    const count = check.counts?.['malformed'];
+    return typeof count === 'number' && Number.isSafeInteger(count) && count > 0;
+  });
+}

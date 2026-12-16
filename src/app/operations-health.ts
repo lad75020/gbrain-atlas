@@ -5,7 +5,7 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { catchError, exhaustMap, of, startWith, Subject, switchMap, timer } from 'rxjs';
 import { BrainApi } from './brain-api';
 import type { MalformedReport } from './models';
-import { reviewedExtractionChecks } from './reviewed-extraction';
+import { hasReviewableMalformed, reviewedExtractionChecks } from './reviewed-extraction';
 
 const presentation = {
   danger: { glyph: '!', label: 'Attention' },
@@ -102,6 +102,9 @@ export class OperationsHealth {
   readonly malformedReview = input<MalformedReport | 'unavailable' | null>(null);
   private readonly extractionChecks = computed(() => reviewedExtractionChecks(
     this.report()?.pages.extractionFailures, this.malformedReview()));
+  readonly hasReviewableMalformed = computed(() => hasReviewableMalformed(
+    this.extractionChecks(),
+    this.malformedReview() === 'unavailable' ? this.report()?.pages.extractionFailures : undefined));
   private readonly pending = signal(true);
   private readonly refreshHealth = new Subject<void>();
   private readonly refreshDrain = new Subject<void>();
@@ -142,7 +145,7 @@ export class OperationsHealth {
     const pages = this.report()?.pages;
     return [...(pages ? [pages.stale, pages.flagged] : []), ...this.extractionChecks()];
   });
-  private readonly hasRepairWarnings = computed(() => this.repairChecks().some(check =>
+  readonly hasRepairWarnings = computed(() => this.repairChecks().some(check =>
     [check.count, check.counts?.['malformed']].some(count =>
       typeof count === 'number' && Number.isSafeInteger(count) && count > 0)));
   readonly repairBusy = computed(() => this.repairRequest() !== 'idle' ||

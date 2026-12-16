@@ -33,8 +33,9 @@ In **Exact Rings**, choose **Update date** or **Created date** under **Date rang
 
 1. Click a node, or tab to it and press Enter or Space.
 2. Read its details, including **Created (UTC)** and **Updated (UTC)**, in the right-hand inspector.
-3. Select a connection in the inspector to follow it to another page.
-4. Select `Focus neighborhood` to limit the graph to the selected node and its visible connections. Hover a line for its relationship type, or read labels in focused mode.
+3. Set the connection filters and select the **Load connections** icon beside **Connections**. Use **Previous connection** and **Next connection** to browse the results one at a time. Select the displayed result to open that page.
+4. Select the **Version history** icon beside the inspector's Back and Forward arrows to view saved snapshots of the current page.
+5. Select `Focus neighborhood` to limit the graph to the selected node and its visible connections. Hover a line for its relationship type, or read labels in focused mode.
 
 **Expected result:** The inspector updates with the selected page's memory and links. Source: `src/app/app.ts:75-92,109-112`, `src/app/app.html:45-59,68-79`.
 

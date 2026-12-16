@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { reviewedExtractionChecks } from './reviewed-extraction.ts';
+import { hasReviewableMalformed, reviewedExtractionChecks } from './reviewed-extraction.ts';
 
 const at = '2026-12-14T23:20:00.000Z';
 const health = { state: 'danger', message: 'Old health snapshot', count: 1, counts: { malformed: 1 }, at };
@@ -29,4 +29,21 @@ test('other failures remain visible and newer drain health takes precedence', ()
   assert.equal(malformed.counts.malformed, 0);
   const newer = { ...health, at: '2026-12-15T00:00:00.000Z' };
   assert.deepEqual(reviewedExtractionChecks(newer, report), [newer]);
+});
+
+test('review requires a positive known malformed count from the effective report', () => {
+  assert.equal(hasReviewableMalformed(reviewedExtractionChecks(health, null)), true);
+  assert.equal(hasReviewableMalformed(reviewedExtractionChecks(health, report)), false);
+  assert.equal(hasReviewableMalformed(reviewedExtractionChecks({ ...health, counts: undefined }, null)), false);
+  assert.equal(hasReviewableMalformed(reviewedExtractionChecks(undefined, null)), false);
+  assert.equal(hasReviewableMalformed(reviewedExtractionChecks(
+    undefined, { ...report, incomplete: true, items: [{ target: null }] })), true);
+});
+
+test('a failed detail read permits retry only while health reports malformed items', () => {
+  const unknown = { ...health, counts: undefined };
+  const clean = { ...health, counts: { malformed: 0 } };
+  for (const [snapshot, expected] of [[health, true], [unknown, false], [clean, false]]) {
+    assert.equal(hasReviewableMalformed(reviewedExtractionChecks(snapshot, 'unavailable'), snapshot), expected);
+  }
 });

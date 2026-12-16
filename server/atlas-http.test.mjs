@@ -261,9 +261,17 @@ if (process.argv.some(arg => ['--serve-fixture', '--serve-ring-fixture', '--serv
   const extraPages = ['concept', 'meeting', 'person', 'project', 'company', 'custom-research-brief']
     .map(type => ({ ...sample, slug: `fixture/${type}`, title: `Fixture ${type}`, type }));
   const project = extraPages.find(page => page.type === 'project');
+  project.tags = ['planning', 'architecture', 'delivery'];
+  if (connectionsFixture && malformedFixture) project.id = 702;
   const conversation = { ...sample, slug: 'fixture/conversation', title: 'Fixture project discussion', type: 'conversation' };
   if (connectionsFixture) extraPages.push(conversation);
   const discoveredEdges = [];
+  if (connectionsFixture && ringFixture) {
+    for (const slug of ['fixture/concept', 'fixture/meeting', 'fixture/person']) {
+      discoveredEdges.push({ from_slug: project.slug, to_slug: slug, from_source_id: project.source_id,
+        to_source_id: project.source_id, link_type: 'related_to', link_source: 'fixture' });
+    }
+  }
   let backlog = 100;
   if (ringFixture) {
     extraPages.push(...Array.from({ length: 64 }, (_, i) => ({
@@ -277,7 +285,7 @@ if (process.argv.some(arg => ['--serve-fixture', '--serve-ring-fixture', '--serv
       { source: sample.slug, reason: 'malformed model output: fixture' },
       { source: '/private/transcript.jsonl', reason: 'malformed model output: fixture' },
     ] },
-  }] : [] }, repair: { delayMs: 5000 }, extraPages, operations: {
+  }] : [] }, repair: { before: connectionsFixture ? 0 : 3, delayMs: 5000 }, extraPages, operations: {
     gbrain_search: () => [{ ...project, score: 1 }],
     ...(connectionsFixture ? {
       gbrain_list_pages: args => extraPages.filter(page => (!args.type || page.type === args.type) &&
@@ -286,7 +294,9 @@ if (process.argv.some(arg => ['--serve-fixture', '--serve-ring-fixture', '--serv
       gbrain_get_page: args => extraPages.find(page => page.slug === args.slug) ?? { error: 'page_not_found' },
       gbrain_get_links: args => discoveredEdges.filter(edge => edge.from_slug === args.slug),
       gbrain_get_backlinks: args => discoveredEdges.filter(edge => edge.to_slug === args.slug),
-      gbrain_rank_entities: () => ({ entities: [{ ...project, inbound: 0, outbound: 0, neighbors: 0 }], coverage: { state: 'current' } }),
+      gbrain_rank_entities: args => ({ entities: [project, ...(ringFixture ? extraPages.filter(page => page.slug.startsWith('ring-')) : [])]
+        .filter(page => !args.types || args.types.includes(page.type)).slice(0, args.limit)
+        .map(page => ({ ...page, inbound: 0, outbound: 0, neighbors: 0 })), coverage: { state: 'current' } }),
       gbrain_query: args => args.types[0] === 'conversation' ? [{ ...conversation, cosine: 0.83 }] : [],
       gbrain_add_link: args => {
         discoveredEdges.push({ from_slug: args.from, to_slug: args.to, from_source_id: project.source_id,
@@ -298,7 +308,8 @@ if (process.argv.some(arg => ['--serve-fixture', '--serve-ring-fixture', '--serv
       gbrain_list_pages: args => [reviewPage, later, ...extraPages]
         .filter(page => (!page.deleted_at || args.include_deleted) && (!args.type || page.type === args.type) &&
           (!args.slug_prefix || page.slug.startsWith(args.slug_prefix))).slice(args.offset ?? 0, (args.offset ?? 0) + (args.limit ?? 100)),
-      gbrain_get_versions: () => [{ page_id: 700, snapshot_at: sample.updated_at, title: 'Earlier fixture title' }],
+      gbrain_get_versions: args => [{ page_id: args.slug === project.slug ? project.id : 700,
+        snapshot_at: sample.updated_at, title: 'Earlier fixture title' }],
       gbrain_restore_page: args => {
         if (args.slug !== sample.slug || args.source_id !== sample.source_id || args.expected_revision !== reviewPage.revision || !reviewPage.deleted_at) return { error: 'wrong tombstone' };
         reviewPage = { ...reviewPage, revision: 'r-restored', deleted_at: null };
@@ -321,6 +332,7 @@ if (process.argv.some(arg => ['--serve-fixture', '--serve-ring-fixture', '--serv
       },
     } : {}),
     ...(ringFixture ? { gbrain_get_links: args => {
+      if (connectionsFixture && args.slug === project.slug) return discoveredEdges.filter(edge => edge.from_slug === args.slug);
       const match = /^ring-(\d+)$/.exec(args.slug);
       if (!match || Number(match[1]) % 2) return [];
       return [{ from_slug: args.slug, to_slug: `ring-${Number(match[1]) + 1}`, link_type: 'related_to' }];
