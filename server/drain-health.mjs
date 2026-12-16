@@ -86,7 +86,7 @@ export async function readDrainQueue(call, signal, { includeHistory = false } = 
   };
 }
 
-export function createDrainInterlock() {
+export function createDrainInterlock(onChange = () => {}) {
   let owner = null;
   let revision = 0;
   return {
@@ -96,9 +96,11 @@ export function createDrainInterlock() {
       if (owner) return null;
       owner = operation;
       revision++;
+      onChange();
       return () => {
         owner = null;
         revision++;
+        onChange();
       };
     },
   };

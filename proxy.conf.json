@@ -1,4 +1,9 @@
 {
+  "/api/ws": {
+    "target": "ws://127.0.0.1:4318",
+    "ws": true,
+    "secure": false
+  },
   "/api": {
     "target": "http://127.0.0.1:4318",
     "secure": false

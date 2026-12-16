@@ -1,6 +1,6 @@
 import { Injectable, inject } from '@angular/core';
-import { HttpClient, HttpParams } from '@angular/common/http';
-import { Observable, timeout } from 'rxjs';
+import { AtlasSocket } from './atlas-socket';
+import { Observable } from 'rxjs';
 import { connectionQuery } from './connection-query';
 import { Detail, Graph, Link, MalformedReport, PageHistory, PageTarget, SearchResult, TrashItem, TrashPage, UpdateRange } from './models';
 import type { ConnectionNode, DiscoveryCandidate, DiscoveryScan, RankedHubs } from './models';
@@ -15,11 +15,11 @@ export interface MainModelSettings {
 }
 
 function graphParams(type: string, range: UpdateRange) {
-  let params = new HttpParams();
-  if (type !== 'All pages') params = params.set('type', type);
-  if (range.field === 'created') params = params.set('dateField', range.field);
-  if (range.start) params = params.set('start', range.start);
-  if (range.end) params = params.set('end', range.end);
+  const params: Record<string, string> = {};
+  if (type !== 'All pages') params['type'] = type;
+  if (range.field === 'created') params['dateField'] = range.field;
+  if (range.start) params['start'] = range.start;
+  if (range.end) params['end'] = range.end;
   return params;
 }
 
@@ -30,138 +30,128 @@ type GraphStreamEvent =
 
 @Injectable({ providedIn: 'root' })
 export class BrainApi {
-  private readonly http = inject(HttpClient);
+  private readonly socket = inject(AtlasSocket);
   transportSettings() {
-    return this.http.get<{ transport: AtlasTransport }>('/api/settings/transport');
+    return this.socket.call<{ transport: AtlasTransport }>('settings.transport');
   }
   saveTransport(transport: AtlasTransport) {
-    return this.http.put<{ transport: AtlasTransport }>('/api/settings/transport', { transport }, { timeout: 30000 });
+    return this.socket.call<{ transport: AtlasTransport }>('settings.transport.save', undefined, { transport }, 30_000);
   }
   modelSettings() {
-    return this.http.get<MainModelSettings>('/api/settings/model', { timeout: 12000 });
+    return this.socket.call<MainModelSettings>('settings.model', undefined, undefined, 12_000);
   }
   saveModel(model: string) {
-    return this.http.put<{ current: string }>('/api/settings/model', { model }, { timeout: 30000 });
+    return this.socket.call<{ current: string }>('settings.model.save', undefined, { model }, 30_000);
   }
   operationsHealth() {
-    return this.http.get<OperationsHealthReport>('/api/health/operations', { timeout: 38_000 });
+    return this.socket.subscribe<OperationsHealthReport | null>('health', null);
   }
-
   atomDrainStatus() {
-    // The server can read the last tracked job before probing the live queue.
-    return this.http.get<AtomDrainStatus>('/api/operations/atom-drain', { timeout: 11000 });
+    return this.socket.subscribe<AtomDrainStatus | null>('drain', null);
   }
   atomBacklog() {
-    // Allow the server's bounded Doctor read to complete before the browser times out.
-    return this.http.get<{ backlog: number | null }>('/api/operations/atom-drain/backlog', {
-      timeout: 32_000,
-    });
+    return this.socket.subscribe<{ backlog: number | null }>('backlog', { backlog: null });
   }
   setAutoAtomDrain(enabled: boolean) {
-    return this.http.post<AutoAtomDrainStatus>('/api/operations/atom-drain/auto', { enabled }, { timeout: 8000 });
+    return this.socket.call<AutoAtomDrainStatus>('operations.drain.auto', undefined, { enabled }, 8000);
   }
   stalePageRepairStatus() {
-    return this.http.get<StalePageRepairStatus>('/api/operations/stale-page-repair', { timeout: 5000 });
+    return this.socket.subscribe<StalePageRepairStatus | null>('repair', null);
+  }
+  readStalePageRepair() {
+    return this.socket.call<StalePageRepairStatus>('operations.repair', undefined, undefined, 5000);
   }
   repairStalePages() {
-    return this.http.post('/api/operations/stale-page-repair', {}, { timeout: 12000 });
+    return this.socket.call('operations.repair.start', undefined, {}, 12_000);
   }
   graphStream(type: string, range: UpdateRange) {
     return new Observable<GraphStreamEvent>(subscriber => {
-      const source = new EventSource(`/api/graph/stream?${graphParams(type, range).toString()}`);
       let pagesDone = false;
+      let done = false;
       const failed = () => subscriber.error(new Error('Graph stream ended unexpectedly'));
-      for (const [name, kind] of [['pages', 'pages'], ['pages-done', 'pages-done'], ['batch', 'links']] as const) {
-        source.addEventListener(name, event => {
-          try {
-            if (pagesDone !== (kind === 'links')) return failed();
-            const data = JSON.parse(event.data);
-            if (kind === 'pages-done') pagesDone = true;
-            subscriber.next({ ...data, kind });
-          } catch (error) { subscriber.error(error); }
-        });
-      }
-      source.addEventListener('done', () => pagesDone ? subscriber.complete() : failed());
-      source.addEventListener('failed', failed);
-      source.onerror = failed;
-      return () => source.close();
-    }).pipe(timeout({ each: 90_000 }));
+      return this.socket.stream('graph.stream', graphParams(type, range)).subscribe({
+        next: ({ event, data }) => {
+          if (event === 'pages' && !pagesDone) subscriber.next({ ...data, kind: 'pages' });
+          else if (event === 'pages-done' && !pagesDone) {
+            pagesDone = true;
+            subscriber.next({ ...data, kind: 'pages-done' });
+          } else if (event === 'batch' && pagesDone) subscriber.next({ ...data, kind: 'links' });
+          else if (event === 'done' && pagesDone) done = true;
+          else if (event) failed();
+        },
+        error: error => subscriber.error(error),
+        complete: () => done ? subscriber.complete() : failed(),
+      });
+    });
   }
   graphLinks(type: string, range: UpdateRange) {
-    const query = graphParams(type, range).toString();
     return new Observable<{ links: Link[]; linkErrors: number }>(subscriber => {
-      const source = new EventSource(`/api/graph/links${query ? `?${query}` : ''}`);
-      source.addEventListener('batch', event => {
-        try { subscriber.next(JSON.parse(event.data)); }
-        catch (error) { subscriber.error(error); }
-      });
-      source.addEventListener('done', () => subscriber.complete());
+      let done = false;
       const failed = () => subscriber.error(new Error('Graph connection stream ended unexpectedly'));
-      source.addEventListener('failed', failed);
-      source.onerror = failed;
-      return () => source.close();
-    }).pipe(timeout({ each: 90000 }));
+      return this.socket.stream('graph.links', graphParams(type, range)).subscribe({
+        next: ({ event, data }) => {
+          if (event === 'batch') subscriber.next(data);
+          else if (event === 'done') done = true;
+          else if (event) failed();
+        },
+        error: error => subscriber.error(error),
+        complete: () => done ? subscriber.complete() : failed(),
+      });
+    });
   }
-  malformedPages() { return this.http.get<MalformedReport>('/api/operations/malformed-pages', { timeout: 18000 }); }
-  trash(offset: number) { return this.http.get<TrashPage>('/api/trash', { params: { offset }, timeout: 50000 }); }
+  malformedPages() { return this.socket.call<MalformedReport>('operations.malformed', undefined, undefined, 18_000); }
+  trash(offset: number) { return this.socket.call<TrashPage>('trash.list', { offset: String(offset) }, undefined, 50_000); }
   restoreTrash({ slug, sourceId, deletedAt }: TrashItem) {
-    return this.http.post<void>('/api/trash/restore', { slug, sourceId, deletedAt }, { timeout: 150000 });
+    return this.socket.call<void>('trash.restore', undefined, { slug, sourceId, deletedAt }, 150_000);
   }
   pageHistory({ slug, sourceId }: PageTarget) {
-    return this.http.get<PageHistory>('/api/page/history', { params: { slug, sourceId }, timeout: 95000 });
+    return this.socket.call<PageHistory>('page.history', { slug, sourceId }, undefined, 95_000);
   }
   connections(target: PageTarget, options: Record<string, string>) {
     return new Observable<ConnectionNode[]>(subscriber => {
-      const params = connectionQuery(target, options);
-      const source = new EventSource(`/api/page/connections/stream?${params}`);
+      const query = Object.fromEntries(connectionQuery(target, options));
       let received = 0;
-      source.addEventListener('progress', () => subscriber.next([]));
-      source.addEventListener('batch', event => {
-        try {
-          const { nodes } = JSON.parse(event.data);
-          if (!Array.isArray(nodes)) throw new Error('Invalid connection batch');
-          received += nodes.length;
-          subscriber.next(nodes);
-        } catch (error) { subscriber.error(error); }
-      });
-      source.addEventListener('done', event => {
-        try {
-          if (JSON.parse(event.data).count !== received) throw new Error('Connection stream ended with missing results.');
-          subscriber.complete();
-        } catch (error) { subscriber.error(error); }
-      });
+      let done = false;
       const failed = () => subscriber.error(new Error('Connection stream ended unexpectedly.'));
-      source.addEventListener('failed', event => {
-        try { subscriber.error(new Error(JSON.parse(event.data).error)); }
-        catch { failed(); }
+      return this.socket.stream('page.connections.stream', query).subscribe({
+        next: ({ event, data }) => {
+          if (event === 'progress') subscriber.next([]);
+          else if (event === 'batch' && Array.isArray(data?.nodes)) {
+            received += data.nodes.length;
+            subscriber.next(data.nodes);
+          } else if (event === 'done') {
+            if (data?.count === received) done = true;
+            else subscriber.error(new Error('Connection stream ended with missing results.'));
+          } else if (event) failed();
+        },
+        error: error => subscriber.error(error),
+        complete: () => done ? subscriber.complete() : failed(),
       });
-      source.onerror = failed;
-      return () => source.close();
-    }).pipe(timeout({ each: 90_000 }));
+    });
   }
   rankedHubs(type: string) {
-    return this.http.get<RankedHubs>('/api/graph/ranked-hubs', { params: type === 'All pages' ? {} : { type } });
+    return this.socket.call<RankedHubs>('graph.hubs', type === 'All pages' ? {} : { type });
   }
   discovery(offset: number) {
-    return this.http.get<DiscoveryScan>('/api/project-discovery', { params: { offset } });
+    return this.socket.subscribe<DiscoveryScan | null | undefined>('discovery', undefined, { offset: String(offset) });
   }
   startDiscovery(auto: boolean) {
-    return this.http.post<DiscoveryScan>('/api/project-discovery', { auto });
+    return this.socket.call<DiscoveryScan>('discovery.start', undefined, { auto });
   }
   linkCandidate(id: string) {
-    return this.http.post<DiscoveryCandidate>('/api/project-discovery/link', { id });
+    return this.socket.call<DiscoveryCandidate>('discovery.link', undefined, { id });
   }
   detail(slug: string, sourceId?: string) {
-    return this.http.get<Detail>('/api/page', { params: sourceId === undefined ? { slug } : { slug, sourceId } });
+    return this.socket.call<Detail>('page.detail', sourceId === undefined ? { slug } : { slug, sourceId });
   }
   pageMarkdown(target: PageTarget, revision: string) {
-    return this.http.get<{ content: string }>('/api/page/markdown', { params: { ...target, revision }, timeout: 45000 });
+    return this.socket.call<{ content: string }>('page.markdown', { ...target, revision }, undefined, 45_000);
   }
   savePageMarkdown(target: PageTarget, revision: string, content: string) {
-    return this.http.put<void>('/api/page/markdown', { ...target, revision, content }, { timeout: 120000 });
+    return this.socket.call<void>('page.markdown.save', undefined, { ...target, revision, content }, 120_000);
   }
   deletePage(slug: string, sourceId: string, revision: string) {
-    return this.http.delete<void>('/api/page', { body: { slug, sourceId, revision }, timeout: 120000 });
+    return this.socket.call<void>('page.delete', undefined, { slug, sourceId, revision }, 120_000);
   }
-  search(q: string) { return this.http.get<{ results: SearchResult[] }>('/api/search', { params: { q } }); }
+  search(q: string) { return this.socket.call<{ results: SearchResult[] }>('search', { q }); }
 }

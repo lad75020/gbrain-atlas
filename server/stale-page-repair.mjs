@@ -61,7 +61,7 @@ function runHermes(spawn, cli, env, runtimeMs, shutdown) {
 }
 
 export function createStalePageRepair(call, {
-  cli, home, trustedMcp, invalidateHealth = () => {}, spawn = spawnProcess,
+  cli, home, trustedMcp, invalidateHealth = () => {}, onChange = () => {}, spawn = spawnProcess,
   deadlineMs = 8000, runtimeMs = 600000, interlock = createDrainInterlock(),
 } = {}) {
   const configured = trustedMcp === true && absolutePath(cli) && (home === undefined || absolutePath(home));
@@ -87,9 +87,12 @@ export function createStalePageRepair(call, {
   async function finish(attempt) {
     const process = await runHermes(spawn, cli, env, runtimeMs, shutdown.signal);
     state = { attempt, phase: 'verifying' };
+    onChange();
     invalidateHealth();
     const remaining = await staleCount();
     state = { attempt, phase: 'finished', process, remaining };
+    onChange();
+    invalidateHealth();
   }
 
   return {
@@ -103,6 +106,7 @@ export function createStalePageRepair(call, {
         ? 'An atom extraction request is already in progress.' : 'A page repair is already in progress.');
       const attempt = state.attempt + 1;
       state = { attempt, phase: 'preflight' };
+      onChange();
       let background = false;
       try {
         const signal = deadline();
@@ -120,6 +124,7 @@ export function createStalePageRepair(call, {
             const reason = empty ? 'no-stale' : 'health-unavailable';
             invalidateHealth();
             state = { attempt, phase: 'blocked', reason };
+            onChange();
             return empty ? refused(409, 'GBrain reports no page repair warnings.')
               : refused(503, 'Atlas could not verify whether pages need repair.');
           }
@@ -127,10 +132,12 @@ export function createStalePageRepair(call, {
         const queue = await readDrainQueue(call, signal, { includeHistory: true });
         if (!queue || queue.pending || signal.aborted) {
           state = { attempt, phase: 'blocked', reason: queue?.pending ? 'atom-pending' : 'queue-unavailable' };
+          onChange();
           return queue?.pending ? refused(409, 'An atom extraction job is already pending.')
             : refused(503, 'Atlas could not verify the atom extraction queue.');
         }
         state = { attempt, phase: 'running' };
+        onChange();
         completion = finish(attempt).finally(release);
         background = true;
         return { status: 202, body: { attempt } };

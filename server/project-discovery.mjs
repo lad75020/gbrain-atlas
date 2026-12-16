@@ -134,9 +134,10 @@ const summary = page => {
   return { slug, source_id, title: typeof title === 'string' ? title : slug, type };
 };
 
-export function createProjectDiscovery() {
+export function createProjectDiscovery(onChange = () => {}) {
   let scan;
   let reviewing = false;
+  let expiry;
 
   function current() {
     if (scan?.expiresAt <= Date.now() && !reviewing) scan = undefined;
@@ -144,15 +145,22 @@ export function createProjectDiscovery() {
   }
 
   return {
-    invalidate() { scan = undefined; },
+    invalidate() {
+      clearTimeout(expiry);
+      scan = undefined;
+      onChange();
+    },
     start(call, auto) {
       if (current()?.state === 'running' || reviewing) return null;
+      clearTimeout(expiry);
       const run = scan = { id: randomUUID(), state: 'running', total: 0, completed: 0, failedQueries: 0,
         skippedRows: 0, degraded: false, limited: false, candidates: new Map(), expiresAt: Infinity };
+      onChange();
       return (async () => {
         try {
           const projects = await list(call, { type: 'project' });
           run.total = projects.length;
+          onChange();
           const endpointListings = new Map();
           const candidatePages = new Map();
           const candidateEdges = new Map();
@@ -217,6 +225,7 @@ export function createProjectDiscovery() {
               } catch { run.failedQueries++; }
             }
             run.completed++;
+            onChange();
           }
           const partial = run.degraded || run.failedQueries > 0 || run.skippedRows > 0 || run.limited;
           if (auto && !partial) {
@@ -230,7 +239,11 @@ export function createProjectDiscovery() {
         } catch {
           run.state = 'error';
         } finally {
-          run.expiresAt = Date.now() + ttl;
+          if (scan === run) {
+            run.expiresAt = Date.now() + ttl;
+            expiry = setTimeout(onChange, ttl).unref();
+            onChange();
+          }
         }
       })();
     },
@@ -254,6 +267,7 @@ export function createProjectDiscovery() {
         Object.assign(candidate, await linkCandidate(call, candidate));
       } finally {
         reviewing = false;
+        onChange();
       }
       return { status: 200, body: candidate };
     },

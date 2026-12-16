@@ -76,7 +76,7 @@ async function freshBacklog(read, sourceId, signal) {
 
 export function createAtomDrain(call, {
   cli, sourceId = 'brain', budget, trustedMcp, execute = executeFile, now = Date.now,
-  interlock = createDrainInterlock(), invalidateHealth = () => {}, links,
+  interlock = createDrainInterlock(), invalidateHealth = () => {}, onChange = () => {}, links,
   schedule = (fn, delay) => setTimeout(fn, delay).unref(), cancel = clearTimeout,
 } = {}) {
   let tracked;
@@ -170,9 +170,14 @@ export function createAtomDrain(call, {
 
   function recordState(job, result) {
     const state = result ? manualState(result) : 'unavailable';
-    if (job === tracked && job.state !== state) queueObservation = undefined;
+    const changed = job === tracked && job.state !== state;
+    if (changed) queueObservation = undefined;
     job.state = state;
     job.nextRead = now() + (state === 'unavailable' ? 5000 : statusIntervalMs);
+    if (changed) {
+      onChange();
+      if (!inProgress(state) && state !== 'unavailable') invalidateHealth();
+    }
   }
 
   function refreshTracked(job) {
@@ -190,6 +195,7 @@ export function createAtomDrain(call, {
     session?.controller.abort();
     if (timer !== undefined) cancel(timer);
     timer = undefined;
+    onChange();
   }
 
   async function runLinks(session, before, signal, stop) {
@@ -203,6 +209,7 @@ export function createAtomDrain(call, {
       if (blocked) return stop(blocked);
       if (auto !== session || closed) return;
       linksRunning = true;
+      onChange();
       const verified = await links.run();
       if (!verified) {
         linkBacklog = null;
@@ -319,6 +326,7 @@ export function createAtomDrain(call, {
         if (auto === session) finishAuto('Automatic extraction could not be verified.');
       }).finally(() => {
         tick = undefined;
+        onChange();
         if (auto === session) scheduleTick(session, statusIntervalMs);
       });
       return tick;
@@ -341,6 +349,7 @@ export function createAtomDrain(call, {
       linkBacklog = null;
       reason = null;
       scheduleTick(auto, 0);
+      onChange();
     }
     return { status: 200, body: submitAtomDrain.autoStatus() };
   };

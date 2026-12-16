@@ -65,13 +65,12 @@ export class App implements OnInit {
   readonly rankedScope = signal('project');
   private rankedRequest?: Subscription;
 
-  private discoveryOpened = false;
   readonly discoveryScan = signal<DiscoveryScan | null>(null);
   readonly discoveryError = signal('');
   readonly discoveryBusy = signal(false);
   readonly autoDiscovery = signal(false);
   private discoveryRequest?: Subscription;
-  private discoveryTimer?: ReturnType<typeof setTimeout>;
+  private discoverySubscription?: Subscription;
   private readonly nodeColors = createNodeColors();
   private readonly systemDark = window.matchMedia('(prefers-color-scheme: dark)');
   readonly theme = signal<ThemePreference>(savedTheme());
@@ -474,6 +473,7 @@ export class App implements OnInit {
   activateTab(tab: AtlasTab) {
     this.focusedTab.set(tab);
     if (tab === this.activeTab()) return;
+    if (this.activeTab() === 'discovery') this.discoverySubscription?.unsubscribe();
     this.activeTab.set(tab);
     if (tab === 'hubs' || tab === 'exact') {
       if (this.graphView() !== tab) {
@@ -572,43 +572,24 @@ export class App implements OnInit {
   }
 
   private openDiscovery() {
-    if (this.discoveryOpened) return;
-    this.discoveryOpened = true;
-    this.loadDiscovery(0);
+    this.loadDiscovery(this.discoveryScan()?.offset ?? 0);
   }
 
   private stopDiscovery() {
-    clearTimeout(this.discoveryTimer);
+    this.discoverySubscription?.unsubscribe();
     this.discoveryRequest?.unsubscribe();
     this.discoveryBusy.set(false);
   }
 
-  private showDiscovery(result: DiscoveryScan) {
-    this.discoveryScan.set(result);
-    this.discoveryError.set('');
-    this.discoveryBusy.set(false);
-    if (result.state === 'running') {
-      this.discoveryTimer = setTimeout(() => this.loadDiscovery(0), 750);
-    }
-  }
-
   loadDiscovery(offset: number) {
-    if (this.discoveryBusy()) return;
-    this.discoveryBusy.set(true);
-    this.discoveryRequest = this.api.discovery(offset).subscribe({
-      next: result => this.showDiscovery(result),
-      error: response => {
-        this.discoveryBusy.set(false);
-        if (response.status === 404) {
-          this.discoveryScan.set(null);
-          this.discoveryError.set('');
-        } else {
-          this.discoveryError.set('Could not read discovery progress.');
-          if (this.discoveryScan()?.state === 'running') {
-            this.discoveryTimer = setTimeout(() => this.loadDiscovery(0), 3000);
-          }
-        }
-      },
+    this.discoverySubscription?.unsubscribe();
+    this.discoverySubscription = this.api.discovery(offset).subscribe(result => {
+      if (result === undefined) {
+        this.discoveryError.set('Could not read discovery progress.');
+        return;
+      }
+      this.discoveryScan.set(result);
+      this.discoveryError.set('');
     });
   }
 
@@ -617,10 +598,14 @@ export class App implements OnInit {
     this.discoveryBusy.set(true);
     this.discoveryError.set('');
     this.discoveryRequest = this.api.startDiscovery(this.autoDiscovery()).subscribe({
-      next: result => this.showDiscovery(result),
+      next: result => {
+        this.discoveryScan.set(result);
+        this.discoveryBusy.set(false);
+        if (this.activeTab() === 'discovery') this.loadDiscovery(0);
+      },
       error: response => {
         this.discoveryBusy.set(false);
-        if (response.status === 409) this.loadDiscovery(0);
+        if (response.status === 409 && this.activeTab() === 'discovery') this.loadDiscovery(0);
         else this.discoveryError.set(response.error?.error ?? 'Could not start discovery.');
       },
     });

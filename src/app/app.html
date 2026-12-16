@@ -88,7 +88,7 @@
               }
               @case ('discovery') {
                 <div class="atlas-panel">
-                  <p>Searches currently readable projects, conversations, and concepts using ranked top-K results per project and page type. Held files or degraded search can leave gaps. Discovery and linking use the HTTP transport.</p>
+                  <p>Searches currently readable projects, conversations, and concepts using ranked top-K results per project and page type. Held files or degraded search can leave gaps. Discovery and linking require Atlas's HTTP connection to GBrain.</p>
                   <div class="discovery-actions">
                     <label><input type="checkbox" [ngModel]="autoDiscovery()" (ngModelChange)="autoDiscovery.set($event)"> Automatically link very high cosine matches with unique exact project evidence</label>
                     <button type="button" class="outline" [disabled]="discoveryBusy() || discoveryScan()?.state === 'running'" (click)="startDiscovery()">Start scan</button>

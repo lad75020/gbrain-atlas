@@ -1,3 +1,4 @@
+import { attachWebSocket, createTopics } from './websocket.mjs';
 import express from 'express';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -20,17 +21,35 @@ import { createProjectDiscovery } from './project-discovery.mjs';
 const app = express();
 app.disable('x-powered-by');
 app.use(atlasPerformance.middleware.bind(atlasPerformance));
-app.use((_req, res, next) => {
+app.use((req, res, next) => {
   res.set('Cache-Control', 'no-store');
   res.set('X-Content-Type-Options', 'nosniff');
   res.set('Referrer-Policy', 'no-referrer');
-  res.set('Content-Security-Policy', "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'");
+  const port = req.socket.localPort;
+  res.set('Content-Security-Policy', `default-src 'self'; connect-src 'self' ws://127.0.0.1:${port} ws://localhost:${port}; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`);
   next();
 });
 
 function route(fn) {
   return (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
 }
+
+const operations = new Map();
+function operation(name, method, path, options, handler, onError) {
+  if (typeof options === 'function') {
+    handler = options;
+    options = {};
+  }
+  operations.set(name, { method: method.toUpperCase(), path, handler, onError, ...options });
+  app[method](path, ...(options.middleware ?? []), handler, ...(onError ? [onError] : []));
+}
+
+let topics;
+const changed = (...names) => topics?.invalidate(...names);
+const invalidateHealth = () => {
+  settings.invalidateHealth();
+  changed('health', 'backlog');
+};
 
 let settings, graph;
 const graphRoute = fn => route(async (req, res) => {
@@ -44,22 +63,27 @@ const graphRoute = fn => route(async (req, res) => {
     abort();
   }
 });
-const brainRoute = fn => route((req, res) => settings.readBrain(brain => fn(req, res, brain)));
+const brainRoute = fn => route((req, res) => settings.readBrain(brain => {
+  if (!req.signal) return fn(req, res, brain);
+  return fn(req, res, { ...brain, call: (name, args, options) =>
+    brain.call(name, args, { rejectIncomplete: Boolean(options?.signal), ...options, signal: options?.signal
+      ? AbortSignal.any([req.signal, options.signal]) : req.signal }) });
+}));
 const httpWrite = fn => route((req, res) => settings.writeHttp(
   () => fn(req, res),
   (status, error) => res.status(status).json({ error }),
 ));
 
-app.get('/api/health', brainRoute(async (_req, res, { call }) => {
+operation('health', 'get', '/api/health', brainRoute(async (_req, res, { call }) => {
   const stats = await call('get_stats');
   res.json({ connected: true, stats });
 }));
 
-app.get('/api/health/operations', brainRoute(async (_req, res, { health }) => {
+operation('operations.health', 'get', '/api/health/operations', brainRoute(async (_req, res, { health }) => {
   res.json(await health());
 }));
 
-app.get('/api/graph', graphRoute(async (req, res, call, signal) => {
+operation('graph.read', 'get', '/api/graph', graphRoute(async (req, res, call, signal) => {
   const type = req.query.type;
   if (type !== undefined && (typeof type !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(type))) return res.status(400).json({ error: 'Invalid type' });
   const showLinks = req.query.showLinks;
@@ -81,7 +105,7 @@ app.get('/api/graph', graphRoute(async (req, res, call, signal) => {
   }), links, linkErrors, dateField: range.field });
 }));
 
-app.get('/api/graph/ranked-hubs', brainRoute(async (req, res, { call }) => {
+operation('graph.hubs', 'get', '/api/graph/ranked-hubs', brainRoute(async (req, res, { call }) => {
   const { type } = req.query;
   if (type !== undefined && (typeof type !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(type))) {
     return res.status(400).json({ error: 'Invalid hub type.' });
@@ -90,7 +114,7 @@ app.get('/api/graph/ranked-hubs', brainRoute(async (req, res, { call }) => {
   catch { res.status(502).json({ error: 'GBrain ranked hubs or coverage are unavailable.' }); }
 }));
 
-app.get(['/api/page/connections', '/api/page/connections/stream'], brainRoute(async (req, res, { call }) => {
+const connections = brainRoute(async (req, res, { call }) => {
   const { slug, sourceId, depth = '1', direction = 'both', mode = 'connected', linkType } = req.query;
   const streaming = req.path.endsWith('/stream');
   const levels = mode === 'descendants' || depth === 'all' ? Infinity : typeof depth === 'string' ? Number(depth) : NaN;
@@ -103,15 +127,19 @@ app.get(['/api/page/connections', '/api/page/connections/stream'], brainRoute(as
   const frame = (event, data) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
   if (invalidDepth || invalidScope) {
     const error = invalidScope ? 'Invalid traversal scope.' : 'Connection depth must be a positive whole number or "all".';
-    if (streaming) return res.set(streamHeaders).end(frame('failed', { error }));
+    if (streaming) {
+      if (res.event) return res.status(400).json({ error });
+      return res.set(streamHeaders).end(frame('failed', { error }));
+    }
     return res.status(400).json({ error });
   }
   const controller = new AbortController();
   res.once('close', () => { if (!res.writableFinished) controller.abort(); });
   const deadline = AbortSignal.timeout(10 * 60_000);
   const signal = AbortSignal.any([controller.signal, deadline]);
+  const emit = res.event ?? ((event, data) => res.write(frame(event, data)));
   const send = (event, data) => {
-    if (!controller.signal.aborted) res.write(frame(event, data));
+    if (!controller.signal.aborted) emit(event, data);
   };
   let heartbeat;
   if (streaming) {
@@ -130,16 +158,19 @@ app.get(['/api/page/connections', '/api/page/connections/stream'], brainRoute(as
   } catch (cause) {
     const timedOut = deadline.aborted || /timed?\s*out|timeout/i.test(cause?.message ?? '');
     const error = timedOut ? 'GBrain took too long to finish loading connections.' : 'The traversal could not be completed for this scope.';
-    if (streaming) send('failed', { error });
+    if (streaming && res.event) res.status(timedOut ? 504 : 502).json({ error });
+    else if (streaming) send('failed', { error });
     else if (!controller.signal.aborted) res.status(timedOut ? 504 : 502).json({ error });
   } finally {
     clearInterval(heartbeat);
     controller.abort();
     if (streaming && !res.destroyed) res.end();
   }
-}));
+});
+operation('page.connections', 'get', '/api/page/connections', connections);
+operation('page.connections.stream', 'get', '/api/page/connections/stream', connections);
 
-app.get('/api/page', brainRoute(async (req, res, { call, mode }) => {
+operation('page.detail', 'get', '/api/page', brainRoute(async (req, res, { call, mode }) => {
   const { slug, sourceId } = req.query;
   if (typeof slug !== 'string' || !slug || slug.length > 300) return res.status(400).json({ error: 'Invalid slug' });
   if (sourceId !== undefined && (!validSource(sourceId) || !validGraphSlug(slug))) return res.status(400).json({ error: 'Invalid page identity' });
@@ -154,20 +185,20 @@ app.get('/api/page', brainRoute(async (req, res, { call, mode }) => {
   res.json({ page: asPage(page), revision, outgoing: outgoing.map(asLink), incoming: incoming.map(asLink) });
 }));
 
-app.get('/api/operations/malformed-pages', brainRoute(async (_req, res, { call }) => {
+operation('operations.malformed', 'get', '/api/operations/malformed-pages', brainRoute(async (_req, res, { call }) => {
   res.json(await malformedReport(call));
 }));
 
 const markdownRead = { include_content: true, content_only: true, body: 'full' };
 const validRevision = value => typeof value === 'string' && value.length > 0 && value.length <= 256;
 
-app.get('/api/trash', brainRoute(async (req, res, { call, mode }) => {
+operation('trash.list', 'get', '/api/trash', brainRoute(async (req, res, { call, mode }) => {
   const raw = req.query.offset ?? '0';
   if (typeof raw !== 'string' || !/^\d{1,8}$/.test(raw)) return res.status(400).json({ error: 'Invalid Trash offset' });
   res.json({ ...await listTrash(call, Number(raw)), canRestore: mode === 'http' });
 }));
 
-app.get('/api/page/history', brainRoute(async (req, res, { call, mode }) => {
+operation('page.history', 'get', '/api/page/history', brainRoute(async (req, res, { call, mode }) => {
   if (mode !== 'http') return res.status(403).json({ error: 'Version History requires the HTTP transport.' });
   const { slug, sourceId } = req.query;
   if (!validSlug(slug) || !validSource(sourceId)) return res.status(400).json({ error: 'Invalid page identity' });
@@ -176,7 +207,7 @@ app.get('/api/page/history', brainRoute(async (req, res, { call, mode }) => {
   res.json(await pageHistory(call, before));
 }));
 
-app.get('/api/page/markdown', brainRoute(async (req, res, { call, mode }) => {
+operation('page.markdown', 'get', '/api/page/markdown', brainRoute(async (req, res, { call, mode }) => {
   const { slug, sourceId, revision } = req.query;
   if (mode !== 'http') return res.status(403).json({ error: 'Editing requires the HTTP transport.' });
   if (!validSlug(slug) || !validSource(sourceId) || !validRevision(revision)) return res.status(400).json({ error: 'Invalid page identity or revision' });
@@ -202,8 +233,8 @@ let stalePageRepair;
 let http;
 let discovery;
 
-app.get('/api/settings/transport', (_req, res) => res.json(settings.transport()));
-app.get('/api/settings/model', route(async (_req, res) => res.json(await settings.modelSettings())));
+operation('settings.transport', 'get', '/api/settings/transport', (_req, res) => res.json(settings.transport()));
+operation('settings.model', 'get', '/api/settings/model', route(async (_req, res) => res.json(await settings.modelSettings())));
 
 const readSetting = express.json({ limit: '1kb', inflate: false });
 function settingValue(req, key) {
@@ -211,19 +242,22 @@ function settingValue(req, key) {
   return body && Object.keys(body).length === 1 && Object.hasOwn(body, key) ? body[key] : undefined;
 }
 
-app.put('/api/settings/transport', requireLocalWrite, readSetting, route(async (req, res) => {
+operation('settings.transport.save', 'put', '/api/settings/transport', { middleware: [requireLocalWrite, readSetting], maxBody: 1024 }, route(async (req, res) => {
   const before = settings.transport().transport;
   const { status, body } = await settings.switchTransport(settingValue(req, 'transport'));
-  if (status === 200 && body.transport !== before) discovery.invalidate();
+  if (status === 200 && body.transport !== before) {
+    discovery.invalidate();
+    changed('health', 'backlog', 'drain', 'repair');
+  }
   res.status(status).json(body);
 }), operationError('Invalid transport request'));
 
-app.put('/api/settings/model', requireLocalWrite, readSetting, httpWrite(async (req, res) => {
+operation('settings.model.save', 'put', '/api/settings/model', { middleware: [requireLocalWrite, readSetting], maxBody: 1024 }, httpWrite(async (req, res) => {
   const { status, body } = await settings.saveModel(settingValue(req, 'model'));
   res.status(status).json(body);
 }), operationError('Invalid model request'));
 
-app.get('/api/project-discovery', (req, res) => {
+operation('discovery.read', 'get', '/api/project-discovery', (req, res) => {
   const offset = req.query.offset ?? '0';
   if (typeof offset !== 'string' || !/^\d{1,5}$/.test(offset)) return res.status(400).json({ error: 'Invalid candidate offset.' });
   const result = discovery.status(Number(offset));
@@ -231,7 +265,7 @@ app.get('/api/project-discovery', (req, res) => {
   res.json(result);
 });
 
-app.post('/api/project-discovery', requireLocalWrite, readSetting, httpWrite(async (req, res) => {
+operation('discovery.start', 'post', '/api/project-discovery', { middleware: [requireLocalWrite, readSetting], maxBody: 1024 }, httpWrite(async (req, res) => {
   const auto = settingValue(req, 'auto');
   if (typeof auto !== 'boolean') return res.status(400).json({ error: 'Choose review or automatic linking.' });
   const work = discovery.start(http.call, auto);
@@ -240,7 +274,7 @@ app.post('/api/project-discovery', requireLocalWrite, readSetting, httpWrite(asy
   await work;
 }), operationError('Invalid discovery request'));
 
-app.post('/api/project-discovery/link', requireLocalWrite, readSetting, httpWrite(async (req, res) => {
+operation('discovery.link', 'post', '/api/project-discovery/link', { middleware: [requireLocalWrite, readSetting], maxBody: 1024 }, httpWrite(async (req, res) => {
   const id = settingValue(req, 'id');
   if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id)) return res.status(400).json({ error: 'Invalid candidate ID.' });
   const { status, body } = await discovery.review(http.call, id);
@@ -255,24 +289,24 @@ function requireEmptyObject(req, res, next) {
   next();
 }
 
-app.get('/api/operations/atom-drain/backlog', brainRoute(async (req, res, { atomBacklog }) => {
+operation('operations.backlog', 'get', '/api/operations/atom-drain/backlog', brainRoute(async (req, res, { atomBacklog }) => {
   res.set('Cache-Control', 'no-store').json({ backlog: await atomBacklog({ fresh: req.query.fresh === '1' }) });
 }));
 
-app.get('/api/operations/atom-drain', route(async (_req, res) => {
+operation('operations.drain', 'get', '/api/operations/atom-drain', route(async (_req, res) => {
   const useHttp = settings.transport().transport === 'http';
   const status = useHttp ? await atomDrain.status() : { job: null, repairLock: 'unavailable' };
   atlasPerformance.queueStatus(useHttp ? status.repairLock : 'read-only');
   const auto = atomDrain.autoStatus();
   res.json({ ...status, auto: { ...auto, available: useHttp && auto.available } });
 }));
-app.post('/api/operations/atom-drain', requireLocalWrite, readOperationBody, requireEmptyObject, httpWrite(async (_req, res) => {
+operation('operations.drain.start', 'post', '/api/operations/atom-drain', { middleware: [requireLocalWrite, readOperationBody, requireEmptyObject], maxBody: 1024, textBody: true, emptyBody: true }, httpWrite(async (_req, res) => {
   const { status, body } = await atomDrain();
-  settings.invalidateHealth();
+  invalidateHealth();
   res.status(status).json(body);
 }), operationError('Invalid atom extraction request'));
 
-app.post('/api/operations/atom-drain/auto', requireLocalWrite, readOperationBody, httpWrite((req, res) => {
+operation('operations.drain.auto', 'post', '/api/operations/atom-drain/auto', { middleware: [requireLocalWrite, readOperationBody], maxBody: 1024, textBody: true }, httpWrite((req, res) => {
   const match = typeof req.body === 'string' &&
     /^[ \t\r\n]*\{[ \t\r\n]*"enabled"[ \t\r\n]*:[ \t\r\n]*(true|false)[ \t\r\n]*\}[ \t\r\n]*$/.exec(req.body);
   if (!match) return res.status(400).json({ error: 'Expected one boolean enabled setting' });
@@ -282,8 +316,8 @@ app.post('/api/operations/atom-drain/auto', requireLocalWrite, readOperationBody
   res.status(status).json(body);
 }), operationError('Invalid automatic extraction request'));
 
-app.get('/api/operations/stale-page-repair', (_req, res) => res.json(settings.transport().transport === 'http' ? stalePageRepair.status() : { configured: false, attempt: 0, phase: 'idle' }));
-app.post('/api/operations/stale-page-repair', requireLocalWrite, readOperationBody, requireEmptyObject, httpWrite(async (_req, res) => {
+operation('operations.repair', 'get', '/api/operations/stale-page-repair', (_req, res) => res.json(settings.transport().transport === 'http' ? stalePageRepair.status() : { configured: false, attempt: 0, phase: 'idle' }));
+operation('operations.repair.start', 'post', '/api/operations/stale-page-repair', { middleware: [requireLocalWrite, readOperationBody, requireEmptyObject], maxBody: 1024, textBody: true, emptyBody: true }, httpWrite(async (_req, res) => {
   if (atomDrain.autoStatus().enabled) {
     return res.status(409).json({ error: 'Turn off automatic extraction before requesting repair.' });
   }
@@ -300,7 +334,7 @@ function operationError(message) {
   };
 }
 
-app.put('/api/page/markdown', requireLocalWrite, express.json({ limit: '1536kb', inflate: false }), httpWrite(async (req, res) => {
+operation('page.markdown.save', 'put', '/api/page/markdown', { middleware: [requireLocalWrite, express.json({ limit: '1536kb', inflate: false })], maxBody: 1572864 }, httpWrite(async (req, res) => {
   const { slug, sourceId, revision, content } = req.body ?? {};
   if (!validSlug(slug) || !validSource(sourceId) || !validRevision(revision) ||
       typeof content !== 'string' || Buffer.byteLength(content) > 256 * 1024 || !/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/.test(content)) {
@@ -319,11 +353,11 @@ app.put('/api/page/markdown', requireLocalWrite, express.json({ limit: '1536kb',
   if (receipt?.error || typeof committedRevision !== 'string') throw new Error('GBrain write not confirmed');
   const after = await call('get_page', { ...target, ...markdownRead });
   if (!editableMarkdown(after, slug, sourceId) || after.revision !== committedRevision || after.content !== content) throw new Error('GBrain edit could not be verified');
-  settings.invalidateHealth();
+  invalidateHealth();
   res.sendStatus(204);
 }), operationError('Invalid page edit request'));
 
-app.post('/api/trash/restore', requireLocalWrite, express.json({ limit: '4kb', inflate: false }), httpWrite(async (req, res) => {
+operation('trash.restore', 'post', '/api/trash/restore', { middleware: [requireLocalWrite, express.json({ limit: '4kb', inflate: false })], maxBody: 4096 }, httpWrite(async (req, res) => {
   const { slug, sourceId, deletedAt } = req.body ?? {};
   if (!validSlug(slug) || !validSource(sourceId) || typeof deletedAt !== 'string' || deletedAt.length > 50 || !Number.isFinite(Date.parse(deletedAt))) {
     return res.status(400).json({ error: 'Invalid deleted page identity' });
@@ -343,11 +377,11 @@ app.post('/api/trash/restore', requireLocalWrite, express.json({ limit: '4kb', i
       (revision !== undefined && after.revision !== revision) || (before.id != null && after.id !== before.id)) {
     throw new Error('Restore readback failed');
   }
-  settings.invalidateHealth();
+  invalidateHealth();
   res.sendStatus(204);
 }));
 
-app.delete('/api/page', requireLocalWrite, express.json({ limit: '4kb' }), httpWrite(async (req, res) => {
+operation('page.delete', 'delete', '/api/page', { middleware: [requireLocalWrite, express.json({ limit: '4kb' })], maxBody: 4096 }, httpWrite(async (req, res) => {
   const { call } = http;
   const { slug, sourceId, revision } = req.body ?? {};
   if (typeof slug !== 'string' || !slug || slug.length > 300 ||
@@ -365,11 +399,11 @@ app.delete('/api/page', requireLocalWrite, express.json({ limit: '4kb' }), httpW
   if (receipt?.error) throw new Error('GBrain refused the deletion');
   const after = await call('get_page', { ...target, include_deleted: true });
   if (!matches(after) || !after.deleted_at) throw new Error('GBrain deletion could not be verified');
-  settings.invalidateHealth();
+  invalidateHealth();
   res.sendStatus(204);
 }));
 
-app.get(['/api/graph/links', '/api/graph/stream'], graphRoute(async (req, res, call, signal) => {
+const graphStream = graphRoute(async (req, res, call, signal) => {
   const includePages = req.path === '/api/graph/stream';
   const type = req.query.type;
   if (type !== undefined && (typeof type !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(type))) return res.status(400).json({ error: 'Invalid type' });
@@ -377,7 +411,7 @@ app.get(['/api/graph/links', '/api/graph/stream'], graphRoute(async (req, res, c
   if (!range) return res.status(400).json({ error: 'Invalid date range or date field' });
   res.set({ 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store, no-transform' });
   res.flushHeaders();
-  const send = (event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  const send = res.event ?? ((event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
   try {
     const pagesDone = atlasPerformance.stage('pages');
     const pages = await loadAllPages(call, type, { signal, range, onBatch: includePages ? batch => {
@@ -395,12 +429,15 @@ app.get(['/api/graph/links', '/api/graph/stream'], graphRoute(async (req, res, c
   } catch (error) {
     if (signal.aborted) return;
     console.error('Graph stream failed:', error);
+    if (res.event) return res.status(502).json({ error: 'Graph stream ended unexpectedly' });
     send('failed', null);
   }
   if (!signal.aborted) res.end();
-}));
+});
+operation('graph.links', 'get', '/api/graph/links', graphStream);
+operation('graph.stream', 'get', '/api/graph/stream', graphStream);
 
-app.get('/api/search', brainRoute(async (req, res, { call }) => {
+operation('search', 'get', '/api/search', brainRoute(async (req, res, { call }) => {
   const query = req.query.q;
   if (typeof query !== 'string' || !query.trim() || query.length > 200) return res.status(400).json({ error: 'Invalid search query' });
   const results = await call('search', { query: query.trim(), limit: 50, snippet_chars: 180 });
@@ -422,11 +459,11 @@ app.use((error, _req, res, _next) => {
 
 export function startAtlas({ trustedOperationsMcpUrl = defaultMcpUrl, stdio, graphStdio, executeModel } = {}) {
   graph = createGraphStdioPool(graphStdio);
-  discovery = createProjectDiscovery();
+  discovery = createProjectDiscovery(() => changed('discovery'));
   const url = configuredMcpUrl();
   const trustedMcp = /^http:\/\/127\.0\.0\.1:\d{1,5}\/mcp$/.test(trustedOperationsMcpUrl) &&
     url === trustedOperationsMcpUrl;
-  const interlock = createDrainInterlock();
+  const interlock = createDrainInterlock(() => changed('drain'));
   const autoDrainEnabled = () => atomDrain.autoStatus().enabled;
   http = createGBrainClient({ url, trustedMcpUrl: trustedMcp ? trustedOperationsMcpUrl : undefined });
   settings = createSettings({
@@ -439,21 +476,30 @@ export function startAtlas({ trustedOperationsMcpUrl = defaultMcpUrl, stdio, gra
     sourceId: process.env.ATLAS_DRAIN_SOURCE_ID,
     links: createLinkExtraction(process.env.ATLAS_GBRAIN_CLI, process.env.ATLAS_DRAIN_SOURCE_ID),
     budget: process.env.ATLAS_DRAIN_DAILY_USD,
-    trustedMcp, interlock, invalidateHealth: settings.invalidateHealth,
+    trustedMcp, interlock, invalidateHealth, onChange: () => changed('drain'),
   });
   stalePageRepair = createStalePageRepair(http.call, {
     cli: process.env.ATLAS_HERMES_CLI,
     home: process.env.ATLAS_HERMES_HOME,
     trustedMcp, interlock,
-    invalidateHealth: settings.invalidateHealth,
+    invalidateHealth, onChange: () => changed('repair'),
   });
   const host = '127.0.0.1';
   const port = Number(process.env.PORT || 4318);
   const server = app.listen(port, host, () => console.log(`GBrain Atlas: http://${host}:${server.address().port}`));
+  topics = createTopics(operations, {
+    health: { operation: 'operations.health', refresh: 60_000 },
+    backlog: { operation: 'operations.backlog', refresh: 5000 },
+    drain: { operation: 'operations.drain', refresh: 2000 },
+    repair: { operation: 'operations.repair' },
+    discovery: { operation: 'discovery.read', paginated: true },
+  });
+  const closeSocket = attachWebSocket(server, operations, topics, process.env.ATLAS_DEV_ORIGIN ?? (process.argv.includes('--angular-dev') ? 'http://127.0.0.1:4200' : undefined));
   let stopping = false;
   for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => {
     if (stopping) return;
     stopping = true;
+    closeSocket();
     server.close();
     Promise.allSettled([graph.close(), atomDrain.stop(), stalePageRepair.stop()]).then(settings.close).finally(() => process.exit(0));
   });

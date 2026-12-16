@@ -1,8 +1,7 @@
 import { DatePipe, KeyValuePipe } from '@angular/common';
-import { HttpErrorResponse } from '@angular/common/http';
+import { AtlasError } from './atlas-socket';
 import { ChangeDetectionStrategy, Component, computed, DestroyRef, ElementRef, inject, input, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { catchError, exhaustMap, of, startWith, Subject, switchMap, timer } from 'rxjs';
 import { BrainApi } from './brain-api';
 import type { MalformedReport } from './models';
 import { hasReviewableMalformed, reviewedExtractionChecks } from './reviewed-extraction';
@@ -106,8 +105,6 @@ export class OperationsHealth {
     this.extractionChecks(),
     this.malformedReview() === 'unavailable' ? this.report()?.pages.extractionFailures : undefined));
   private readonly pending = signal(true);
-  private readonly refreshHealth = new Subject<void>();
-  private readonly refreshDrain = new Subject<void>();
   readonly atomBacklog = signal<{ backlog: number | null } | null>(null);
   private readonly drain = signal<AtomDrainStatus | null>(null);
 
@@ -135,12 +132,10 @@ export class OperationsHealth {
     return '';
   });
 
-  private readonly refreshRepair = new Subject<void>();
   private readonly repair = signal<StalePageRepairStatus | null>(null);
   private readonly repairUnavailable = signal(false);
   private readonly repairRequest = signal<'idle' | 'posting' | 'checking'>('idle');
   private readonly uncertainAttempt = signal<number | null>(null);
-  private readonly refreshingAfterRepair = signal(false);
   private readonly repairChecks = computed(() => {
     const pages = this.report()?.pages;
     return [...(pages ? [pages.stale, pages.flagged] : []), ...this.extractionChecks()];
@@ -153,7 +148,7 @@ export class OperationsHealth {
   readonly repairDisabled = computed(() => {
     return !this.repair()?.configured || this.repairUnavailable() || this.repairBusy() ||
       this.autoDrain()?.enabled || this.autoSubmitting() ||
-      this.refreshingAfterRepair() || this.drainInProgress() || this.drain()?.repairLock !== 'clear' ||
+      this.drainInProgress() || this.drain()?.repairLock !== 'clear' ||
       !this.hasRepairWarnings();
   });
   readonly repairMessage = computed(() => {
@@ -233,61 +228,24 @@ export class OperationsHealth {
   });
 
   constructor() {
-    this.refreshHealth.pipe(
-      startWith(undefined),
-      switchMap(() => timer(0, 60_000).pipe(
-        exhaustMap(() => this.api.operationsHealth().pipe(catchError(() => of(null)))),
-      )),
-      takeUntilDestroyed(),
-    ).subscribe(report => {
+    this.api.operationsHealth().pipe(takeUntilDestroyed()).subscribe(report => {
       this.report.set(report);
       this.pending.set(false);
-
-      this.refreshingAfterRepair.set(false);
     });
 
-    timer(0, 5000).pipe(
-      exhaustMap(() => this.api.atomBacklog().pipe(catchError(() => of({ backlog: null })))),
-      takeUntilDestroyed(),
-    ).subscribe(result => this.atomBacklog.set(result));
+    this.api.atomBacklog().pipe(takeUntilDestroyed()).subscribe(result => this.atomBacklog.set(result));
 
-    this.refreshDrain.pipe(
-      startWith(undefined),
-      switchMap(() => timer(0, 2000).pipe(
-        exhaustMap(() => this.api.atomDrainStatus().pipe(catchError(() => of(null)))),
-      )),
-      takeUntilDestroyed(),
-    ).subscribe(status => {
+    this.api.atomDrainStatus().pipe(takeUntilDestroyed()).subscribe(status => {
       const previous = this.drainJob();
       this.drain.set(status ?? {
         job: previous ? { id: previous.id, state: 'unavailable' } : null,
         repairLock: 'unavailable',
-        auto: this.autoDrain(),
       });
-      const job = status?.job;
-      if (job && !this.drainInProgress() && job.state !== 'unavailable' &&
-          (job.id !== previous?.id || job.state !== previous.state)) {
-        this.refreshHealth.next();
-      }
     });
 
-    this.refreshRepair.pipe(
-      startWith(undefined),
-      switchMap(() => timer(0, 2000).pipe(
-        exhaustMap(() => this.api.stalePageRepairStatus().pipe(catchError(() => of(null)))),
-      )),
-      takeUntilDestroyed(),
-    ).subscribe(status => {
-      const previous = this.repair();
+    this.api.stalePageRepairStatus().pipe(takeUntilDestroyed()).subscribe(status => {
       this.repairUnavailable.set(status === null);
-      if (this.repairRequest() === 'checking') this.repairRequest.set('idle');
-      if (!status) return;
-      this.repair.set(status);
-      if ((status.phase === 'finished' || status.phase === 'blocked') &&
-          (previous?.attempt !== status.attempt || previous.phase !== status.phase)) {
-        this.refreshingAfterRepair.set(true);
-        this.refreshHealth.next();
-      }
+      if (status) this.repair.set(status);
     });
   }
 
@@ -300,9 +258,17 @@ export class OperationsHealth {
     const finish = (uncertain: boolean) => {
       this.uncertainAttempt.set(uncertain ? attempt : null);
       this.repairRequest.set('checking');
-      this.drain.set(null);
-      this.refreshRepair.next();
-      this.refreshDrain.next();
+      this.api.readStalePageRepair().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+        next: status => {
+          this.repair.set(status);
+          this.repairUnavailable.set(false);
+          this.repairRequest.set('idle');
+        },
+        error: () => {
+          this.repairUnavailable.set(true);
+          this.repairRequest.set('idle');
+        },
+      });
     };
     this.api.repairStalePages().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: () => finish(false),
@@ -318,14 +284,13 @@ export class OperationsHealth {
     const finish = (message = '') => {
       this.autoDrainError.set(message);
       this.autoSubmitting.set(false);
-      this.refreshDrain.next();
     };
     this.api.setAutoAtomDrain(!this.autoDrain()?.enabled).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: auto => {
         this.drain.update(status => status ? { ...status, auto } : status);
         finish();
       },
-      error: (error: unknown) => finish(error instanceof HttpErrorResponse && typeof error.error?.error === 'string'
+      error: (error: unknown) => finish(error instanceof AtlasError && typeof error.error?.error === 'string'
         ? error.error.error : 'Atlas could not verify the automatic extraction setting.'),
     });
   }

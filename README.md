@@ -16,7 +16,7 @@ npm run build
 npm start
 ```
 
-Open **http://127.0.0.1:4318/**. The backend binds only to `127.0.0.1`; do not expose the port with a public proxy because GBrain memory may contain private content. Set `PORT` to change the backend port. Run `npm run dev` to start Angular's dev server at http://127.0.0.1:4200/ and the API at 4318 concurrently (the dev proxy assumes the default backend port).
+Open **http://127.0.0.1:4318/**. The backend binds only to `127.0.0.1`; do not expose the port with a public proxy because GBrain memory may contain private content. Set `PORT` to change the backend port. Run `npm run dev` to start Angular's dev server at http://127.0.0.1:4200/ and the API at 4318 concurrently (the dev proxy assumes the default backend port). This command enables the exact Angular origin `http://127.0.0.1:4200` for WebSocket upgrades. When running the frontend and backend separately, set `ATLAS_DEV_ORIGIN` on the backend to the exact `http://127.0.0.1:<port>` origin used by Angular and configure its proxy to forward WebSocket upgrades.
 
 ## Settings
 
@@ -45,11 +45,24 @@ For slow graph loads or queue-status reads, look for `atlas-perf` JSON lines in 
 - To remove a page from GBrain, open it in the inspector, use the delete button, and confirm the named page. This is a soft delete, not a purge. Open the **Trash** tab to restore a page within GBrain's 72-hour recovery window.
 - Content is shown as plain text, not interpreted as HTML or Markdown.
 - **Server-ranked hubs** uses GBrain's live edge ranking. In the inspector, the **Load connections** icon beside **Connections** follows the requested direction and relationship to a specified depth or all depths. **Project descendants** follows project associations and atom provenance without a depth or degree cap. Browse results one at a time with the previous and next arrows.
-- **Find missing project links** runs ranked searches for conversations and concepts for each readable project. This is not an exhaustive comparison of every page pair. Enable automatic linking before starting a scan to allow unique exact project matches with raw cosine of at least 0.90; partial or degraded scans do not auto-link. The tab lists candidates for individual approval. The trusted same-origin HTTP write path only links unambiguous endpoints in the `brain` source, checks for an existing edge in either direction, and verifies each write. Cross-source candidates are shown as blocked.
+- **Find missing project links** runs ranked searches for conversations and concepts for each readable project. This is not an exhaustive comparison of every page pair. Enable automatic linking before starting a scan to allow unique exact project matches with raw cosine of at least 0.90; partial or degraded scans do not auto-link. The tab lists candidates for individual approval. The trusted write path only links unambiguous endpoints in the `brain` source, checks for an existing edge in either direction, and verifies each write. Cross-source candidates are shown as blocked.
 
 ## API and verification
 
-`GET /api/health`, `/api/graph`, `/api/graph/stream`, `/api/graph/links`, `/api/page?slug=...`, and `/api/search?q=...` use GBrain MCP tools. `/api/graph` still accepts optional `type`, `preview=true` (first batch only), and `showLinks=true` (include links in the JSON response). The browser uses `/api/graph/stream` to receive `pages`, `pages-done`, and then relationship `batch` events from a single page listing. `/api/graph/links` remains available for link-only retries. Failed link lookups are counted in `linkErrors`.
+### Browser transport
+
+Atlas serves static assets over HTTP and uses one same-origin WebSocket at `/api/ws` for application data. Existing HTTP JSON and event-stream routes remain available to tooling. The WebSocket calls an explicit operation registry backed by the same Atlas handlers, validation, MCP transport selection, and verified write readback as HTTP.
+
+- Send `{type:"call", id, op, query?, body?}` to invoke a registered operation. Query values are strings. The server sends `{type:"result", id, status, data}` with the operation's HTTP-equivalent status. Streams also send `{type:"event", id, event, data}` for batches, progress, and completion.
+- Send `{type:"subscribe", id, topic, query?}` for `health`, `backlog`, `drain`, `repair`, or `discovery`. Each subscription gets an initial `snapshot` frame and updates when its data changes. Discovery accepts the candidate window's `offset` and sends `null` when no collection is active.
+- Send `{type:"cancel", id}` to release a subscription or cancel a read or stream. A write already underway can finish and verify its upstream outcome after the browser times out or disconnects. The browser reconnects with capped backoff and restores subscriptions. Calls that lose their connection fail without replay.
+- Upgrades require a loopback socket and the exact Atlas origin, with the single configured Angular origin allowed during development. Control-frame ping/pong and an application heartbeat detect dead connections. The server caps incoming messages at 1,600 KiB, buffered outgoing data at 16 MiB per socket, and concurrent calls at 24 per socket and 128 overall. A socket can hold up to eight subscriptions.
+
+Discovery, repair phases, and locally observed atom-drain and interlock changes trigger updates from backend state callbacks. GBrain MCP has no notification channel for upstream-only changes. One shared backend scheduler refreshes health, queue/job status, and page backlog while their topics have subscribers. It coalesces work across sockets and stops scheduling each topic when its last subscriber leaves. The browser sends no periodic data requests.
+
+### Compatibility HTTP API
+
+`GET /api/health`, `/api/graph`, `/api/graph/stream`, `/api/graph/links`, `/api/page?slug=...`, and `/api/search?q=...` use GBrain MCP tools. `/api/graph` still accepts optional `type`, `preview=true` (first batch only), and `showLinks=true` (include links in the JSON response). The canvas uses the WebSocket operations `graph.stream` and `graph.links` for the full graph and link-only retries. A full stream sends `pages`, `pages-done`, relationship `batch` events, and `done` from a single page listing. Failed link lookups are counted in `linkErrors`.
 
 All three graph routes accept optional `start` and `end` in `YYYY-MM-DD` form, and `dateField=created` or `dateField=updated` (default). On GBrain versions whose list projection omits creation dates, a first creation-date query may take longer because Atlas reads page metadata in batches. `DELETE /api/page` accepts local same-origin JSON with an exact slug, source ID, and revision, and reports success only after GBrain confirms the soft-deleted record.
 
@@ -76,7 +89,7 @@ curl http://127.0.0.1:4318/api/health
 curl http://127.0.0.1:4318/api/health/operations
 ```
 
-For isolated HTTP verification, run `node --test server/atlas-http.test.mjs`. For browser verification, build Atlas and run `node server/atlas-http.test.mjs --serve-fixture`. Both modes use disposable loopback MCP and fake executables.
+For isolated HTTP and WebSocket verification, run `node --test server/atlas-http.test.mjs`. For browser verification, build Atlas and run `node server/atlas-http.test.mjs --serve-fixture`. Both modes use disposable loopback MCP and fake executables.
 
 1. Open the printed loopback URL and turn **Automatic extraction** on. Job #501 runs for 14 seconds. Check that the switch turns green, the spinner appears while the job runs, and **Repair pages** is disabled with an explanation.
 2. Reload or open the same URL in another tab during the run. Check that the sidebar shows the same job. Turn automatic extraction off. Confirm the switch turns black and the spinner remains until the job finishes, then disappears.

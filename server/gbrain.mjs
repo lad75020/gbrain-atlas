@@ -86,7 +86,7 @@ export function createGBrainClient({ url, trustedMcpUrl, stdio } = {}) {
   }
 
   return {
-    async call(name, args = {}, { signal, strict = false, timeout = 45000 } = {}) {
+    async call(name, args = {}, { signal, strict = false, rejectIncomplete = Boolean(signal), timeout = 45000 } = {}) {
       if (stdio && !stdioReads.has(name)) throw new Error('Tool unavailable over Atlas stdio');
       const timing = atlasPerformance.mcp(stdio ? 'stdio' : 'http', name);
       let phase = 'connect', started = performance.now();
@@ -116,7 +116,7 @@ export function createGBrainClient({ url, trustedMcpUrl, stdio } = {}) {
         rpcMs = performance.now() - started;
         phase = 'decode';
         started = performance.now();
-        if ((signal || strict) && [result, result._meta, result.structuredContent, ...(result.content ?? []).map(item => item._meta)].some(value =>
+        if ((rejectIncomplete || strict) && [result, result._meta, result.structuredContent, ...(result.content ?? []).map(item => item._meta)].some(value =>
           value?.truncated === true || value?.has_more === true)) {
           outcome = 'incomplete';
           if (strict) throw new Error('Incomplete GBrain response');

@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import WebSocket from 'ws';
 import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -11,9 +12,10 @@ const sample = { slug: 'fixture/page', source_id: 'brain', title: 'Disposable fi
 const later = { ...sample, slug: 'fixture/later', title: 'Later fixture', created_at: '2026-03-01T23:59:59.999Z', updated_at: '2026-03-02T00:00:00.000Z' };
 
 // The standalone mode also gives browser tests a disposable backend using the real Atlas server.
-async function startFixture({ operations = {}, budget = '2', drain = {}, repair = {}, extraPages = [] } = {}) {
+async function startFixture({ operations = {}, budget = '2', drain = {}, repair = {}, extraPages = [], pauseGraph = false, devOrigin } = {}) {
   const calls = [];
   const graphCalls = [];
+  const graphEvents = new EventEmitter();
   const directory = await mkdtemp(join(tmpdir(), 'atlas-fixture-'));
   const cli = join(directory, 'fake-gbrain.mjs');
   const hermes = join(directory, 'fake-hermes.mjs');
@@ -207,7 +209,7 @@ process.exitCode = ${repair.exitCode ?? 0};
          const peer = nextPeer++;
          peers.set(peer, server);
          server.onmessage = request => {
-           if (request.id !== undefined) process.send({ peer, request });
+           if (request.id !== undefined || request.method === 'notifications/cancelled') process.send({ peer, request });
          };
          server.onclose = () => peers.delete(peer);
          return client;
@@ -215,6 +217,7 @@ process.exitCode = ${repair.exitCode ?? 0};
      });`], {
     env: { PATH: process.env.PATH, PORT: '0', ATLAS_DRAIN_DAILY_USD: budget, ATLAS_SETTINGS_PATH: join(directory, 'settings.json'),
       GBRAIN_MCP_URL: `http://127.0.0.1:${mock.address().port}/mcp`,
+      ...(devOrigin ? { ATLAS_DEV_ORIGIN: devOrigin } : {}),
       ...(drain.enabled === false ? {} : { ATLAS_GBRAIN_CLI: cli }),
       ...(drain.source ? { ATLAS_DRAIN_SOURCE_ID: drain.source } : {}),
       ...(repair.enabled === false ? {} : { ATLAS_HERMES_CLI: hermes }),
@@ -222,6 +225,8 @@ process.exitCode = ${repair.exitCode ?? 0};
     stdio: ['ignore', 'pipe', 'inherit', 'ipc'],
   });
   app.on('message', async ({ peer, request }) => {
+    graphEvents.emit(request.method, request);
+    if (request.id === undefined || (pauseGraph && request.method === 'tools/call')) return;
     const response = await respond(request, true);
     if (app.connected) app.send({ peer, response }, () => {});
   });
@@ -243,7 +248,7 @@ process.exitCode = ${repair.exitCode ?? 0};
     const base = chunk.toString().match(/http:\/\/127\.0\.0\.1:[1-9]\d*/)?.[0];
     assert.ok(base);
     return {
-      base, calls, graphCalls, stop, stopApp, submittedArgs, repairArgs, release,
+      base, calls, graphCalls, graphEvents, stop, stopApp, submittedArgs, repairArgs, release,
       linkArgs: () => readJson(linkReceipt),
       setManualJob: (status, result) => { manualJob = { ...job, status, result }; },
       hideManualJob: () => { manualVisible = false; },
@@ -390,6 +395,138 @@ if (process.argv.some(arg => ['--serve-fixture', '--serve-ring-fixture', '--serv
     assert.doesNotMatch(JSON.stringify(status), /private|fake-hermes|dry-run|gbrain-operations/);
     return status;
   }
+
+  async function connectSocket(t, base) {
+    const ws = new WebSocket(base.replace('http:', 'ws:') + '/api/ws', { origin: base });
+    t.after(() => ws.terminate());
+    const frames = [];
+    const events = new EventEmitter();
+    ws.on('message', raw => {
+      frames.push(JSON.parse(raw.toString()));
+      events.emit('frame');
+    });
+    await once(ws, 'open', { signal: AbortSignal.timeout(3000) });
+    return {
+      ws, frames,
+      send: message => ws.send(JSON.stringify(message)),
+      async next(matches) {
+        const signal = AbortSignal.timeout(5000);
+        for (;;) {
+          const index = frames.findIndex(matches);
+          if (index >= 0) return frames.splice(index, 1)[0];
+          await once(events, 'frame', { signal });
+        }
+      },
+    };
+  }
+
+  test('WebSocket RPC preserves routes and pushes initial and updated state', { timeout: 15_000 }, async t => {
+    const edge = { from_slug: sample.slug, from_source_id: 'brain', to_slug: later.slug,
+      to_source_id: 'brain', link_type: 'related', link_source: 'fixture' };
+    const fixture = await startFixture({ operations: {
+      gbrain_list_pages: args => args.type === 'project' ? [] : [later, sample],
+      gbrain_get_links: args => args.slug === sample.slug ? [edge] : [],
+    } });
+    t.after(fixture.stop);
+    const client = await connectSocket(t, fixture.base);
+    const result = id => client.next(frame => frame.type === 'result' && frame.id === id);
+    const snapshot = (id, match = () => true) =>
+      client.next(frame => frame.type === 'snapshot' && frame.id === id && match(frame.data));
+    client.send({ type: 'call', id: 'page', op: 'page.detail', query: { slug: sample.slug, sourceId: 'brain' } });
+    const http = await fetch(fixture.base + '/api/page?slug=' + sample.slug + '&sourceId=brain');
+    assert.deepEqual((await result('page')).data, await http.json());
+
+    client.send({ type: 'call', id: 'invalid', op: 'page.detail' });
+    assert.equal((await result('invalid')).status, 400);
+    client.send({ type: 'call', id: 'generic', op: 'tools/call', body: { name: 'delete_page' } });
+    assert.equal((await result('generic')).status, 404);
+    client.send({ type: 'call', id: 'conflict', op: 'page.delete', body: { slug: sample.slug, sourceId: 'brain', revision: 'old' } });
+    assert.equal((await result('conflict')).status, 409);
+
+    client.send({ type: 'subscribe', id: 'repair', topic: 'repair' });
+    client.send({ type: 'subscribe', id: 'discovery', topic: 'discovery' });
+    assert.equal((await snapshot('repair')).data.phase, 'idle');
+    assert.equal((await snapshot('discovery')).data, null);
+    client.send({ type: 'call', id: 'repair-start', op: 'operations.repair.start', body: {} });
+    await snapshot('repair', data => data.phase === 'preflight');
+    assert.equal((await result('repair-start')).status, 202);
+    await snapshot('repair', data => data.phase === 'running');
+    assert.equal((await snapshot('repair', data => data.phase === 'finished')).data.remaining, 0);
+    client.send({ type: 'call', id: 'start', op: 'discovery.start', body: { auto: false } });
+    assert.equal((await result('start')).status, 202);
+    await snapshot('discovery', data => data?.state === 'running');
+    const completed = await snapshot('discovery', data => data?.state === 'done');
+    const reconnected = await connectSocket(t, fixture.base);
+    reconnected.send({ type: 'subscribe', id: 'discovery', topic: 'discovery' });
+    assert.deepEqual((await reconnected.next(frame => frame.type === 'snapshot')).data, completed.data);
+
+    client.send({ type: 'call', id: 'graph', op: 'graph.stream' });
+    assert.ok((await client.next(frame => frame.id === 'graph' && frame.event === 'pages')).data.pages.length);
+    await client.next(frame => frame.id === 'graph' && frame.event === 'pages-done');
+    assert.equal((await client.next(frame => frame.id === 'graph' && frame.event === 'batch')).data.links.length, 1);
+    await client.next(frame => frame.id === 'graph' && frame.event === 'done');
+    assert.equal((await result('graph')).status, 200);
+
+    client.send({ type: 'call', id: 'connections', op: 'page.connections.stream', query: { slug: sample.slug, sourceId: 'brain' } });
+    await client.next(frame => frame.id === 'connections' && frame.event === 'progress');
+    assert.equal((await client.next(frame => frame.id === 'connections' && frame.event === 'batch')).data.nodes.length, 1);
+    const done = await client.next(frame => frame.id === 'connections' && frame.event === 'done');
+    const exact = await fetch(fixture.base + '/api/page/connections?slug=' + sample.slug + '&sourceId=brain').then(response => response.json());
+    assert.equal(done.data.count, exact.nodes.length);
+  });
+
+  test('WebSocket drain subscribers share upstream job updates', { timeout: 12_000 }, async t => {
+    const fixture = await startFixture();
+    t.after(fixture.stop);
+    const first = await connectSocket(t, fixture.base);
+    const second = await connectSocket(t, fixture.base);
+    for (const client of [first, second]) {
+      client.send({ type: 'subscribe', id: 'drain', topic: 'drain' });
+      assert.equal((await client.next(frame => frame.type === 'snapshot')).data.job, null);
+    }
+    first.send({ type: 'call', id: 'drain-start', op: 'operations.drain.start', body: {} });
+    assert.equal((await first.next(frame => frame.id === 'drain-start')).status, 202);
+    await first.next(frame => frame.id === 'drain' && frame.data.job?.state === 'queued');
+    fixture.setManualJob('completed');
+    for (const client of [first, second]) {
+      const completed = await client.next(frame => frame.id === 'drain' && frame.data.job?.state === 'completed');
+      assert.equal(completed.data.repairLock, 'clear');
+    }
+    assert.equal(fixture.calls.filter(call => call.name === 'gbrain_get_job').length, 2);
+  });
+
+  test('WebSocket cancellation aborts the active MCP stream and leaves the socket usable', { timeout: 12_000 }, async t => {
+    const fixture = await startFixture({ pauseGraph: true });
+    t.after(fixture.stop);
+    const client = await connectSocket(t, fixture.base);
+    const pending = once(fixture.graphEvents, 'tools/call', { signal: AbortSignal.timeout(5000) });
+    client.send({ type: 'call', id: 'graph', op: 'graph.stream' });
+    const [request] = await pending;
+    for (let index = 0; index < 24; index++) client.send({ type: 'call', id: `pending-${index}`, op: 'graph.stream' });
+    const limit = await client.next(frame => frame.id === 'pending-23');
+    assert.equal(limit.status, 429);
+    const cancelled = once(fixture.graphEvents, 'notifications/cancelled', { signal: AbortSignal.timeout(3000) });
+    client.send({ type: 'cancel', id: 'graph' });
+    assert.equal((await cancelled)[0].params.requestId, request.id);
+    for (let index = 0; index < 23; index++) client.send({ type: 'cancel', id: `pending-${index}` });
+    client.send({ type: 'ping' });
+    await client.next(frame => frame.type === 'pong');
+    assert.equal(client.frames.some(frame => frame.id === 'graph'), false);
+  });
+
+  test('WebSocket upgrade enforces exact local origins', { timeout: 12_000 }, async t => {
+    const devOrigin = 'http://127.0.0.1:4200';
+    const fixture = await startFixture({ devOrigin });
+    t.after(fixture.stop);
+    const url = fixture.base.replace('http:', 'ws:') + '/api/ws';
+    for (const origin of [undefined, 'null', 'https://other.invalid', devOrigin + '0', 'http://localhost:4200']) {
+      const ws = new WebSocket(url, { origin, handshakeTimeout: 2000 });
+      assert.match((await once(ws, 'error'))[0].message, /403/);
+    }
+    const dev = new WebSocket(url, { origin: devOrigin, handshakeTimeout: 2000 });
+    t.after(() => dev.terminate());
+    await once(dev, 'open');
+  });
 
   test('source-qualified traversal and discovery use fixture MCP windows, evidence and local write gates', { timeout: 18000 }, async t => {
     const page = (slug, type, title, source_id = 'brain') => ({ slug, type, title, source_id });

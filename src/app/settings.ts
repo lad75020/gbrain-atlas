@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
-import { HttpErrorResponse } from '@angular/common/http';
+import { AtlasError } from './atlas-socket';
 import { Subscription } from 'rxjs';
 import { FormsModule } from '@angular/forms';
 import { BrainApi, type MainModelSettings } from './brain-api';
@@ -68,7 +68,7 @@ export class Settings {
     });
   }
 
-  private errorMessage(response: HttpErrorResponse, fallback: string) {
+  private errorMessage(response: AtlasError, fallback: string) {
     return typeof response.error?.error === 'string' ? response.error.error : fallback;
   }
 }
