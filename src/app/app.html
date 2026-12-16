@@ -357,7 +357,7 @@
           <div class="section-heading">MEMORY</div><div class="memory-text">{{ item.page.content || 'No text content for this page.' }}</div>
         }
         @if (item.deletedAt) {
-          @if (item.page.timeline) { <div class="section-heading">TIMELINE</div><div class="memory-text">{{ item.page.timeline }}</div> }
+          @if (item.page.timeline) { <div class="section-heading">TIMELINE</div><div class="memory-text trash-timeline" tabindex="0" role="region" aria-label="Timeline details">{{ item.page.timeline }}</div> }
         } @else {
         <div class="section-heading connections-heading">
           CONNECTIONS

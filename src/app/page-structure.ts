@@ -35,16 +35,18 @@ import type { PageTarget } from './models';
         @let entry = entries[timelineIndex()];
         <div class="browser-row" role="group" aria-label="Browse timeline">
           @if (entries.length > 1) {
-            <button type="button" class="outline" aria-label="Previous timeline entry" [disabled]="timelineIndex() === 0" (click)="timelineIndex.set(timelineIndex() - 1)">←</button>
+            <button type="button" class="outline" aria-label="Previous timeline entry" [disabled]="timelineIndex() === 0" (click)="timelineIndex.set(timelineIndex() - 1); timelineEntry.scrollTop = 0">←</button>
           }
           <div class="browser-item" aria-live="polite" aria-atomic="true">
-            <time>{{ entry.date }}</time> · {{ entry.summary }}
-            @if (entry.source) { <small> · {{ entry.source }}</small> }
-            @if (entry.detail) { <div class="timeline-detail">{{ entry.detail }}</div> }
+            <div #timelineEntry class="timeline-entry" tabindex="0" role="region" aria-label="Timeline entry">
+              <time>{{ entry.date }}</time> · {{ entry.summary }}
+              @if (entry.source) { <small> · {{ entry.source }}</small> }
+              @if (entry.detail) { <div class="timeline-detail">{{ entry.detail }}</div> }
+            </div>
             @if (entries.length > 1) { <small>{{ timelineIndex() + 1 }} / {{ entries.length }}</small> }
           </div>
           @if (entries.length > 1) {
-            <button type="button" class="outline" aria-label="Next timeline entry" [disabled]="timelineIndex() === entries.length - 1" (click)="timelineIndex.set(timelineIndex() + 1)">→</button>
+            <button type="button" class="outline" aria-label="Next timeline entry" [disabled]="timelineIndex() === entries.length - 1" (click)="timelineIndex.set(timelineIndex() + 1); timelineEntry.scrollTop = 0">→</button>
           }
         </div>
         @if (timeline.value?.length === 100) { <p>Showing up to 100 entries.</p> }
@@ -55,7 +57,8 @@ import type { PageTarget } from './models';
     .browser-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: .5rem; }
     .browser-item { grid-column: 2; overflow-wrap: anywhere; }
     .browser-item:only-child { grid-column: 1 / -1; }
-    .browser-item > small { font-size: inherit; }
+    .browser-item > small, .timeline-entry > small { font-size: inherit; }
+    .timeline-entry { max-block-size: 3lh; overflow-y: auto; }
     .timeline-detail { white-space: pre-wrap; }
     .browser-item > small:last-child { white-space: nowrap; }
   `,

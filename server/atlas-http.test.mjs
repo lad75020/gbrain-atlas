@@ -400,6 +400,7 @@ if (process.argv.includes('--serve-authoring-fixture')) {
 } else if (process.argv.includes('--serve-trash-fixture')) {
   const rows = Array.from({ length: 903 }, (_, i) => ({ ...sample, slug: `fixture/trash-${i}`,
     title: `Trash fixture ${i}`, compiled_truth: `Review body ${i}`, tags: ['review'],
+    timeline: 'First line\nSecond line\nThird line\nFourth line\nFifth line',
     deleted_at: new Date(Date.UTC(2026, 11, 16, 0, 0, i)).toISOString() }));
   const fixture = await startFixture({ operations: {
     gbrain_list_pages: async args => {
@@ -455,6 +456,8 @@ if (process.argv.includes('--serve-authoring-fixture')) {
     ] },
   }] : [] }, repair: { before: connectionsFixture ? 0 : 3, delayMs: 5000 }, extraPages, operations: {
     gbrain_search: () => [{ ...project, score: 1 }],
+    gbrain_get_timeline: () => [{ id: 1, date: '2026-12-15', summary: 'Fixture review',
+      detail: 'First line\nSecond line\nThird line\nFourth line\nFifth line', source: 'fixture' }],
     ...(connectionsFixture ? {
       gbrain_list_pages: args => extraPages.filter(page => (!args.type || page.type === args.type) &&
         (!args.slug_prefix || page.slug.startsWith(args.slug_prefix)))
