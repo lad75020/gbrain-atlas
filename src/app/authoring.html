@@ -1,19 +1,28 @@
 <dialog #dialog aria-labelledby="authoring-heading">
   <header>
     <h2 id="authoring-heading">GBrain authoring and review</h2>
-    <button type="button" (click)="dialog.close()">Close</button>
+    <button class="close-icon" type="button" aria-label="Close" title="Close" (click)="dialog.close()">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
+    </button>
   </header>
-  <label>Action
-    <select [ngModel]="mode()" (ngModelChange)="choose($event)" [disabled]="busy() || !!receipt() || !!preview()">
-      <option value="capture">Quick note</option>
-      <option value="create">Create Markdown page</option>
-      <option value="replace">Replace Markdown page</option>
-      <option value="append">Append to a page</option>
-      <option value="batch">Create a batch of pages</option>
-      <option value="review">Review extraction</option>
-    </select>
-  </label>
+  @let locked = busy() || !!receipt() || !!preview();
+  <div class="action-tabs" role="tablist" aria-label="Authoring actions"
+       (keydown)="navigateTabs($event, focusedTab() ?? mode())" (focusout)="resetTabFocus($event)">
+    @for (tab of tabs; track tab.mode) {
+      <button type="button" role="tab" [id]="'authoring-tab-' + tab.mode"
+        [attr.aria-controls]="'authoring-panel-' + tab.mode" [attr.aria-selected]="mode() === tab.mode"
+        [attr.tabindex]="(locked ? mode() : focusedTab() ?? mode()) === tab.mode ? 0 : -1"
+        [disabled]="locked && mode() !== tab.mode" (focus)="focusedTab.set(tab.mode)" (click)="selectTab(tab.mode)">{{ tab.label }}</button>
+    }
+  </div>
+  @for (tab of tabs; track tab.mode) {
+    <div role="tabpanel" [id]="'authoring-panel-' + tab.mode" [attr.aria-labelledby]="'authoring-tab-' + tab.mode" [hidden]="mode() !== tab.mode">
+      @if (mode() === tab.mode) { <ng-container [ngTemplateOutlet]="actionForm" /> }
+    </div>
+  }
+</dialog>
 
+<ng-template #actionForm>
   @if (mode() === 'review') {
     <section>
       <h3>Newly learned</h3>
@@ -150,4 +159,4 @@
     <button type="button" [disabled]="busy()" (click)="checkReceipt()">Check receipt</button>
     <button type="button" [disabled]="busy()" (click)="dismissReceipt()">Clear receipt</button>
   }
-</dialog>
+</ng-template>

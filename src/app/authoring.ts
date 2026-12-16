@@ -1,4 +1,4 @@
-import { JsonPipe } from '@angular/common';
+import { JsonPipe, NgTemplateOutlet } from '@angular/common';
 import { ChangeDetectionStrategy, Component, DestroyRef, inject, output, signal, viewChild, type ElementRef } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
@@ -13,7 +13,7 @@ type ReceiptQuery = { requestId: string; sourceId?: string; total?: number };
 
 @Component({
   selector: 'app-authoring',
-  imports: [FormsModule, JsonPipe],
+  imports: [FormsModule, JsonPipe, NgTemplateOutlet],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './authoring.html',
   styleUrl: './authoring.css',
@@ -24,6 +24,12 @@ export class Authoring {
   private readonly dialog = viewChild.required<ElementRef<HTMLDialogElement>>('dialog');
   readonly changed = output<PageTarget | undefined>();
   readonly mode = signal<Mode>('capture');
+  readonly tabs: ReadonlyArray<{ mode: Mode; label: string }> = [
+    { mode: 'capture', label: 'Note' }, { mode: 'create', label: 'Create' },
+    { mode: 'replace', label: 'Replace' }, { mode: 'append', label: 'Append' },
+    { mode: 'batch', label: 'Batch' }, { mode: 'review', label: 'Review' },
+  ];
+  readonly focusedTab = signal<Mode | null>(null);
   readonly sourceId = signal('');
   readonly slug = signal('');
   readonly content = signal('');
@@ -54,7 +60,35 @@ export class Authoring {
     this.dialog().nativeElement.showModal();
   }
 
-  choose(mode: Mode) {
+  selectTab(mode: Mode) {
+    if (mode === this.mode() || this.busy() || this.receipt() || this.preview()) return;
+    this.choose(mode);
+  }
+
+  navigateTabs(event: KeyboardEvent, mode: Mode) {
+    if (this.busy() || this.receipt() || this.preview()) return;
+    const list = event.currentTarget as HTMLElement;
+    const index = this.tabs.findIndex(tab => tab.mode === mode);
+    const last = this.tabs.length - 1;
+    let next: number;
+    switch (event.key) {
+      case 'ArrowLeft': next = index === 0 ? last : index - 1; break;
+      case 'ArrowRight': next = index === last ? 0 : index + 1; break;
+      case 'Home': next = 0; break;
+      case 'End': next = last; break;
+      default: return;
+    }
+    event.preventDefault();
+    list.querySelector<HTMLButtonElement>(`#authoring-tab-${this.tabs[next].mode}`)?.focus();
+  }
+
+  resetTabFocus(event: FocusEvent) {
+    if (!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null)) {
+      this.focusedTab.set(null);
+    }
+  }
+
+  private choose(mode: Mode) {
     this.mode.set(mode);
     this.content.set('');
     this.baseline.set(undefined);
