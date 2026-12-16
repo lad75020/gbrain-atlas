@@ -45,11 +45,11 @@ Open the page in the inspector, select the trash icon, and confirm the page name
 
 ### Search memory
 
-1. Open the **Search** tab, enter a query, and press Enter or select **Search**.
-2. Select a result with a page slug to inspect it. A result without a slug is disabled.
-3. Switch tabs to leave Search. Your results remain available when you return.
+1. Open **Search** and choose a mode: **Basic** for ranked keyword results, **Semantic** for related pages by meaning, or **Literal match** for a phrase or identifier.
+2. Enter your search and press Enter or select **Search**.
+3. Select a result with a page slug to open it in the inspector.
 
-**Expected result:** Up to 25 results are requested from GBrain; selecting one shows its details and may extend the current graph. Source: `server/index.mjs:50-55`, `src/app/app.ts:94-104`, `src/app/app.html:25-39`.
+**Expected result:** Basic and Semantic request up to 50 ranked results. Literal match shows results while scanning and reports complete or partial coverage. Select **Stop scan** to keep the matches already received. A partial scan with no matches does not prove that the phrase is absent.
 
 ## Configuration
 

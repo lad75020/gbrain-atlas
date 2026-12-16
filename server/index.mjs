@@ -17,6 +17,7 @@ import { listTrash, matchesPage, pageHistory } from './page-recovery.mjs';
 
 import { rankHubs, traverse, validGraphSlug } from './connections.mjs';
 import { createProjectDiscovery } from './project-discovery.mjs';
+import { scanLiteral, semanticSearch } from './search.mjs';
 
 const app = express();
 app.disable('x-powered-by');
@@ -438,11 +439,31 @@ operation('graph.links', 'get', '/api/graph/links', graphStream);
 operation('graph.stream', 'get', '/api/graph/stream', graphStream);
 
 operation('search', 'get', '/api/search', brainRoute(async (req, res, { call }) => {
-  const query = req.query.q;
+  const { q: query, mode = 'basic' } = req.query;
   if (typeof query !== 'string' || !query.trim() || query.length > 200) return res.status(400).json({ error: 'Invalid search query' });
+  if (mode === 'semantic') return res.json(await semanticSearch(call, query.trim()));
+  if (mode !== 'basic') return res.status(400).json({ error: 'Invalid search mode' });
   const results = await call('search', { query: query.trim(), limit: 50, snippet_chars: 180 });
   if (!Array.isArray(results)) throw new Error('Invalid GBrain search response');
   res.json({ results });
+}));
+
+operation('search.literal.stream', 'get', '/api/search/literal/stream', brainRoute(async (req, res, { call }) => {
+  const query = req.query.q;
+  if (typeof query !== 'string' || !query.trim() || query.length > 500) return res.status(400).json({ error: 'Invalid literal phrase' });
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  res.once('close', abort);
+  const signal = req.signal ? AbortSignal.any([req.signal, controller.signal]) : controller.signal;
+  res.set({ 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store, no-transform' });
+  res.flushHeaders();
+  const emit = res.event ?? ((event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+  try {
+    await scanLiteral(call, query.trim(), { signal, emit });
+  } finally {
+    res.off('close', abort);
+    if (!signal.aborted) res.end();
+  }
 }));
 
 const root = dirname(fileURLToPath(import.meta.url));

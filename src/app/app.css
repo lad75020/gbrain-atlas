@@ -144,6 +144,14 @@
 .shell[data-theme=light] .atlas-tabs button[aria-selected=true] { background: #cce8da; color: #135c44; border-color: #579780; }
 [role=tabpanel]:focus-visible { outline: 2px solid #72bfa6; outline-offset: 4px; }
 .search { display: flex; align-items: center; gap: .65rem; width: min(100%, 30rem); padding: .3rem .3rem .3rem .75rem; margin-bottom: 1rem; background: #192630; border: 1px solid #30404a; border-radius: 6px; }
+.search-mode { display: flex; align-items: center; gap: .65rem; font-size: .85rem; }
+.search-mode select { color-scheme: dark; }
+.search-help, .search-coverage, .search-snippet { font-size: .8rem; line-height: 1.5; }
+.search-coverage { margin-bottom: 1rem; overflow-wrap: anywhere; }
+.search-coverage p { margin: .35rem 0 0; }
+.search-coverage ul { margin: .35rem 0 0; padding-inline-start: 1.4rem; }
+.search-snippet { overflow-wrap: anywhere; }
+.shell[data-theme=light] .search-mode select { color-scheme: light; }
 .results { width: min(100%, 42rem); background: #1d2c36; border: 1px solid #40525b; border-radius: 7px; overflow: hidden; }
 .result, .atlas-panel { overflow-wrap: anywhere; }
 .atlas-panel { padding: .75rem 1rem; }

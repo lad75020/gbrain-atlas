@@ -3,7 +3,7 @@ import { AtlasSocket } from './atlas-socket';
 import { Observable } from 'rxjs';
 import { connectionQuery } from './connection-query';
 import { Detail, Graph, Link, MalformedReport, PageHistory, PageTarget, SearchResult, TrashItem, TrashPage, UpdateRange } from './models';
-import type { ConnectionNode, DiscoveryCandidate, DiscoveryScan, RankedHubs } from './models';
+import type { ConnectionNode, DiscoveryCandidate, DiscoveryScan, LiteralCoverage, LiteralSearchEvent, RankedHubs, SearchMode } from './models';
 import type { AtomDrainStatus, AutoAtomDrainStatus, OperationsHealthReport, StalePageRepairStatus } from './operations-health';
 
 export type AtlasTransport = 'http' | 'stdio';
@@ -153,5 +153,34 @@ export class BrainApi {
   deletePage(slug: string, sourceId: string, revision: string) {
     return this.socket.call<void>('page.delete', undefined, { slug, sourceId, revision }, 120_000);
   }
-  search(q: string) { return this.socket.call<{ results: SearchResult[] }>('search', { q }); }
+  search(q: string, mode: Exclude<SearchMode, 'literal'> = 'basic') {
+    return this.socket.call<{ results: SearchResult[]; degraded?: boolean }>('search', mode === 'basic' ? { q } : { q, mode });
+  }
+  literalSearch(q: string) {
+    return new Observable<LiteralSearchEvent>(subscriber => {
+      let received = 0;
+      let done: LiteralCoverage | undefined;
+      const failed = () => subscriber.error(new Error('Literal search ended before coverage was confirmed.'));
+      return this.socket.stream('search.literal.stream', { q }).subscribe({
+        next: ({ event, data }) => {
+          if (!event) return;
+          if (done) return failed();
+          if (event === 'batch' && Array.isArray(data?.results)) {
+            received += data.results.length;
+            subscriber.next({ kind: 'batch', results: data.results });
+          } else if (event === 'progress' || event === 'done') {
+            if (data?.matchCount !== received) return failed();
+            if (event === 'done') done = data;
+            else subscriber.next({ kind: 'progress', coverage: data });
+          } else failed();
+        },
+        error: error => subscriber.error(error),
+        complete: () => {
+          if (!done) return failed();
+          subscriber.next({ kind: 'done', coverage: done });
+          subscriber.complete();
+        },
+      });
+    });
+  }
 }

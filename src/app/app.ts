@@ -12,7 +12,7 @@ import { Galaxy } from './galaxy';
 import { arrangeHubOverview } from './hub-layout';
 import { historyTarget, recordPage, replayPage, type InspectorHistory } from './inspector-history';
 import { createNodeColors } from './node-colors';
-import type { ConnectionNode, DateField, Detail, DiscoveryScan, Graph, Link, MalformedReport, PageTarget, RankedHubs, SearchResult, UpdateRange } from './models';
+import type { ConnectionNode, DateField, Detail, DiscoveryScan, Graph, Link, LiteralCoverage, MalformedReport, PageTarget, RankedHubs, SearchMode, SearchResult, UpdateRange } from './models';
 
 type ThemePreference = 'system' | 'dark' | 'light';
 const ATLAS_TABS = [
@@ -124,8 +124,11 @@ export class App implements OnInit {
   readonly dateError = computed(() => Boolean(this.startDate() && this.endDate() && this.startDate() > this.endDate()));
   readonly error = signal('');
   readonly query = signal('');
+  readonly searchMode = signal<SearchMode>('basic');
   readonly searchResults = signal<SearchResult[] | null>(null);
   readonly searchError = signal('');
+  readonly searchNotice = signal('');
+  readonly literalCoverage = signal<LiteralCoverage | null>(null);
   private submittedQuery = '';
   readonly searchLoading = signal(false);
   readonly type = signal('All pages');
@@ -413,7 +416,7 @@ export class App implements OnInit {
   pageRestored() {
     this.notice.set('Page restored to GBrain.');
     this.load();
-    if (this.submittedQuery) this.runSearch(this.submittedQuery);
+    this.refreshSearch();
   }
 
   deleteSelected() {
@@ -432,7 +435,7 @@ export class App implements OnInit {
         this.searchResults.update(results => results?.filter(result =>
           this.resultSlug(result) !== slug || (result.source_id && result.source_id !== sourceId),
         ) ?? null);
-        if (this.submittedQuery) this.runSearch(this.submittedQuery);
+        this.refreshSearch();
         this.recovery().refreshTrash(this.activeTab() === 'trash');
         this.notice.set('Page deleted from GBrain.');
         this.loading.set(false); this.loadingRemaining.set(false); this.linksLoading.set(false);
@@ -452,15 +455,86 @@ export class App implements OnInit {
     this.runSearch(this.submittedQuery);
   }
 
+  chooseSearchMode(mode: SearchMode) {
+    if (mode === this.searchMode()) return;
+    this.searchMode.set(mode);
+    this.submittedQuery = '';
+    this.runSearch('');
+  }
+
+  cancelSearch() {
+    if (!this.searchLoading()) return;
+    this.searchRequest?.unsubscribe();
+    this.searchLoading.set(false);
+    this.submittedQuery = '';
+    this.searchNotice.set('Search stopped. Results so far are shown below.');
+  }
+
+  private refreshSearch() {
+    if (!this.submittedQuery) return;
+    if (this.activeTab() === 'search' || this.searchMode() === 'basic') this.runSearch(this.submittedQuery);
+    else {
+      this.submittedQuery = '';
+      this.runSearch('');
+    }
+  }
+
   private runSearch(q: string) {
     this.searchRequest?.unsubscribe();
     this.searchError.set('');
+    this.searchNotice.set('');
+    this.literalCoverage.set(null);
     if (!q) { this.searchResults.set(null); this.searchLoading.set(false); return; }
+    const mode = this.searchMode();
+    if (q.length > (mode === 'literal' ? 500 : 200)) {
+      this.searchResults.set(null);
+      this.searchLoading.set(false);
+      this.searchError.set('The search text is too long for this mode.');
+      return;
+    }
     this.searchLoading.set(true);
-    this.searchRequest = this.api.search(q).subscribe({
-      next: response => { this.searchResults.set(response.results); this.searchLoading.set(false); },
+    if (mode === 'literal') {
+      this.searchResults.set([]);
+      this.searchRequest = this.api.literalSearch(q).subscribe({
+        next: event => {
+          if (event.kind === 'batch') this.searchResults.update(results => [...(results ?? []), ...event.results]);
+          else {
+            this.literalCoverage.set(event.coverage);
+            if (event.kind === 'done') this.searchLoading.set(false);
+          }
+        },
+        error: () => {
+          this.searchLoading.set(false);
+          this.searchError.set('The connection ended before the scan could be confirmed. Any matches received are shown below.');
+        },
+      });
+      return;
+    }
+    this.searchRequest = this.api.search(q, mode).subscribe({
+      next: response => {
+        this.searchResults.set(response.results);
+        this.searchLoading.set(false);
+        if (response.degraded) this.searchNotice.set('GBrain reported reduced search coverage. Some related pages may be missing.');
+      },
       error: () => { this.searchLoading.set(false); this.searchError.set('Search failed. Try again.'); },
     });
+  }
+
+  coverageReason(reason: string) {
+    switch (reason) {
+      case 'unreadable_pages': return 'Some pages could not be read.';
+      case 'degraded': return 'GBrain reported reduced coverage.';
+      case 'time_guard': return 'The scan reached Atlas’s time limit.';
+      case 'batch_guard': return 'The scan reached Atlas’s batch limit.';
+      case 'cursor_stalled': return 'GBrain did not advance to the next part of the scan.';
+      case 'deadline': return 'GBrain reached its scan time limit.';
+      case 'limit': return 'GBrain reached its match limit.';
+      case 'unresumable': return 'GBrain did not provide a way to continue.';
+      case 'request_failed': return 'A request to GBrain failed or timed out.';
+      case 'invalid_response':
+      case 'invalid_match': return 'GBrain returned data Atlas could not verify.';
+      default: return 'GBrain reported incomplete coverage (' + reason + ').';
+    }
   }
 
   resultSlug(result: SearchResult) { return result.slug || result.page_slug || ''; }
@@ -477,6 +551,7 @@ export class App implements OnInit {
     this.focusedTab.set(tab);
     if (tab === this.activeTab()) return;
     if (this.activeTab() === 'discovery') this.discoverySubscription?.unsubscribe();
+    if (this.activeTab() === 'search' && this.searchMode() === 'literal') this.cancelSearch();
     this.activeTab.set(tab);
     if (tab === 'hubs' || tab === 'exact' || tab === 'galaxy') {
       const scope = tab === 'galaxy' ? 'hubs' : tab;

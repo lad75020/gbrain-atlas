@@ -21,10 +21,14 @@ export function nativeTransport() {
 }
 
 const stdioReads = new Set([
-  'get_stats', 'list_pages', 'get_page', 'get_links', 'get_backlinks', 'search', 'query', 'rank_entities',
+  'get_stats', 'list_pages', 'get_page', 'get_links', 'get_backlinks', 'search', 'search_exact', 'query', 'rank_entities',
   'get_brain_identity', 'get_health', 'get_status_snapshot', 'run_doctor',
   'get_job_stats', 'list_jobs', 'quarantine_list',
 ]);
+
+const incompleteResponse = result => [
+  result, result._meta, result.structuredContent, ...(result.content ?? []).map(item => item._meta),
+].some(value => value?.truncated === true || value?.has_more === true);
 
 function decode(result, native, name) {
   if (result.isError) throw new Error(result.content?.map((item) => item.text).join('\n') || 'GBrain returned an error');
@@ -32,6 +36,21 @@ function decode(result, native, name) {
   const blocks = result.content?.filter(item => item.type === 'text') ?? [];
   const notices = result._meta?.gbrain_notices ?? structured?.gbrain_notices ?? [];
   const listing = ['list_pages', 'list_jobs', 'get_versions', 'get_links', 'get_backlinks'].includes(name);
+  if (name === 'search_exact') {
+    const [json, ...trail] = (blocks[0]?.text ?? '').split(/\r?\n(?=\[gbrain degraded:)/);
+    const scan = structured?.result ?? structured ?? JSON.parse(json);
+    const diagnostics = [...trail, ...blocks.slice(1).map(block => block.text)].filter(text => text.trim());
+    const expectedDeadline = scan?.complete === false && Number.isSafeInteger(scan.resume_after) &&
+      Array.isArray(scan.incomplete_reasons) && scan.incomplete_reasons.includes('deadline');
+    const unexpected = reason => !(expectedDeadline && reason === 'scan_deadline');
+    const degradedReasons = result._meta?.degraded?.reasons ?? [];
+    return {
+      scan,
+      degraded: incompleteResponse(result) || diagnostics.some(text => unexpected(/^\[gbrain degraded: ([\w-]+)\]/.exec(text)?.[1])) ||
+        notices.some(notice => notice.kind !== 'info' && unexpected(notice.code)) ||
+        (Array.isArray(degradedReasons) && degradedReasons.some(unexpected)),
+    };
+  }
   if (name === 'query' || name === 'search') {
     // Ranked rows are the first JSON block. Keep diagnostics for coverage decisions.
     const rows = structured?.result ?? structured ?? JSON.parse(blocks[0]?.text);
@@ -116,8 +135,7 @@ export function createGBrainClient({ url, trustedMcpUrl, stdio } = {}) {
         rpcMs = performance.now() - started;
         phase = 'decode';
         started = performance.now();
-        if ((rejectIncomplete || strict) && [result, result._meta, result.structuredContent, ...(result.content ?? []).map(item => item._meta)].some(value =>
-          value?.truncated === true || value?.has_more === true)) {
+        if ((rejectIncomplete || strict) && incompleteResponse(result)) {
           outcome = 'incomplete';
           if (strict) throw new Error('Incomplete GBrain response');
           return null;

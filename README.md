@@ -62,6 +62,8 @@ Discovery, repair phases, and locally observed atom-drain and interlock changes 
 
 ### Compatibility HTTP API
 
+`GET /api/search?q=...` defaults to Basic; pass `mode=semantic` for ranked semantic results. `GET /api/search/literal/stream?q=...` streams literal result batches and coverage. The browser uses the corresponding WebSocket operations instead.
+
 `GET /api/health`, `/api/graph`, `/api/graph/stream`, `/api/graph/links`, `/api/page?slug=...`, and `/api/search?q=...` use GBrain MCP tools. `/api/graph` still accepts optional `type`, `preview=true` (first batch only), and `showLinks=true` (include links in the JSON response). The canvas uses the WebSocket operations `graph.stream` and `graph.links` for the full graph and link-only retries. A full stream sends `pages`, `pages-done`, relationship `batch` events, and `done` from a single page listing. Failed link lookups are counted in `linkErrors`.
 
 All three graph routes accept optional `start` and `end` in `YYYY-MM-DD` form, and `dateField=created` or `dateField=updated` (default). On GBrain versions whose list projection omits creation dates, a first creation-date query may take longer because Atlas reads page metadata in batches. `DELETE /api/page` accepts local same-origin JSON with an exact slug, source ID, and revision, and reports success only after GBrain confirms the soft-deleted record.

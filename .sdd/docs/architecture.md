@@ -82,7 +82,7 @@ Selecting a node calls `/api/page` with its slug. Express concurrently requests 
 
 ### Search
 
-Submitting nonempty search text invokes `/api/search`; the server trims it and requests up to 25 GBrain results with 180-character snippets. Choosing a result with a usable slug opens it in the inspector. Search is separate from page-type filtering. Sources: `src/app/app.ts:98-108`, `src/app/app.html:25-39`, `server/index.mjs:52-57`.
+Basic and Semantic use the `search` WebSocket operation and request up to 50 ranked hits from GBrain. Literal match uses `search.literal.stream`: Atlas follows GBrain's `search_exact` cursor, streams source-qualified matches, and reports scan coverage separately from match count. Search is separate from page-type filtering; result selection uses the shared inspector. Sources: `src/app/app.ts`, `src/app/brain-api.ts`, `server/index.mjs`, `server/search.mjs`.
 
 ## Security and Failure Boundaries
 

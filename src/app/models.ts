@@ -23,7 +23,31 @@ export interface MalformedReport {
 }
 export type DateField = 'updated' | 'created';
 export interface UpdateRange { start?: string; end?: string; field?: DateField }
-export interface SearchResult { source_id?: string; slug?: string; page_slug?: string; title?: string; chunk_text?: string; snippet?: string; type?: string }
+export type SearchMode = 'basic' | 'semantic' | 'literal';
+export interface SearchResult {
+  source_id?: string;
+  slug?: string;
+  page_slug?: string;
+  title?: string;
+  chunk_text?: string;
+  snippet?: string;
+  snippets?: { text: string }[];
+  matching_chunks?: number;
+  type?: string;
+}
+
+export interface LiteralCoverage {
+  complete: boolean;
+  reasons: string[];
+  pagesScanned: number;
+  unreadable: number;
+  matchCount: number;
+  excludedSlugPrefixes: string[];
+}
+
+export type LiteralSearchEvent =
+  | { kind: 'batch'; results: SearchResult[] }
+  | { kind: 'progress' | 'done'; coverage: LiteralCoverage };
 
 export interface ConnectionNode {
   slug: string;

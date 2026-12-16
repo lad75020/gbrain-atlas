@@ -138,18 +138,63 @@
                 </div>
               }
               @case ('search') {
-                <form class="search" (submit)="$event.preventDefault(); search()" role="search">
-                  <input aria-label="Search memory" placeholder="Search your memory…" [ngModel]="query()" (ngModelChange)="query.set($event)" name="query" />
-                  <button class="outline" type="submit">Search</button>
+                <form class="search-form" (submit)="$event.preventDefault(); search()" role="search">
+                  <div class="search-mode">
+                    <label for="search-mode">Search mode</label>
+                    <select class="outline" id="search-mode" name="mode" [ngModel]="searchMode()" (ngModelChange)="chooseSearchMode($event)" aria-describedby="search-help">
+                      <option value="basic">Basic</option>
+                      <option value="semantic">Semantic</option>
+                      <option value="literal">Literal match</option>
+                    </select>
+                  </div>
+                  <p class="search-help" id="search-help">
+                    @switch (searchMode()) {
+                      @case ('basic') { Find pages using words from your search. }
+                      @case ('semantic') { Find related pages by meaning, even when they use different words. }
+                      @case ('literal') { Scan for a phrase or identifier. Capitalization and spacing can vary, and punctuation matches as typed. }
+                    }
+                  </p>
+                  <div class="search">
+                    <input aria-label="Search memory" aria-describedby="search-help" placeholder="Search your memory…" [ngModel]="query()" (ngModelChange)="query.set($event)" name="query" />
+                    <button class="outline" type="submit">Search</button>
+                    @if (searchLoading() && searchMode() === 'literal') {
+                      <button class="outline" type="button" (click)="cancelSearch()">Stop scan</button>
+                    }
+                  </div>
                 </form>
-                @if (searchLoading()) { <p role="status">Searching…</p> }
+                @if (searchMode() === 'literal' && literalCoverage(); as coverage) {
+                  <div class="search-coverage" role="status">
+                    @if (searchLoading()) { Scanning for literal matches. }
+                    @else if (coverage.complete) { Scan complete for the included pages. }
+                    @else { Scan coverage is partial. }
+                    {{ coverage.pagesScanned }} pages scanned.
+                    @if (coverage.unreadable) { {{ coverage.unreadable }} unreadable. }
+                    @if (coverage.reasons.length) {
+                      <ul>@for (reason of coverage.reasons; track reason) { <li>{{ coverageReason(reason) }}</li> }</ul>
+                    }
+                    @if (coverage.excludedSlugPrefixes.length) {
+                      <p>Excluded slug prefixes: {{ coverage.excludedSlugPrefixes.join(', ') }}</p>
+                    }
+                  </div>
+                } @else if (searchLoading()) { <p role="status">Searching…</p> }
+                @if (searchNotice()) { <p class="search-coverage" role="status">{{ searchNotice() }}</p> }
                 @if (searchError()) { <p class="alert" role="alert">{{ searchError() }}</p> }
                 @if (searchResults(); as results) {
                   <div class="results" aria-label="Search results">
                     <div class="results-title" role="status">Search results · {{ results.length }}</div>
                     @for (result of results; track $index) {
-                      <button class="result" (click)="select(resultSlug(result), result.source_id)" [disabled]="!resultSlug(result)"><strong>{{ result.title || resultSlug(result) }}</strong><small>{{ resultSlug(result) }}</small></button>
-                    } @empty { <p>No matching pages found.</p> }
+                      <button class="result" (click)="select(resultSlug(result), result.source_id)" [disabled]="!resultSlug(result)">
+                        <strong>{{ result.title || resultSlug(result) }}</strong>
+                        <small>{{ resultSlug(result) }}@if (searchMode() !== 'basic' && result.source_id) { · {{ result.source_id }} }</small>
+                        @if (searchMode() === 'semantic' && result.snippet) { <span class="search-snippet">{{ result.snippet }}</span> }
+                        @if (searchMode() === 'literal') {
+                          @for (snippet of result.snippets; track $index) { <span class="search-snippet">{{ snippet.text }}</span> }
+                        }
+                      </button>
+                    } @empty {
+                      @if (searchMode() !== 'literal' || literalCoverage()?.complete) { <p>No matching pages found.</p> }
+                      @else { <p>No matches received so far.</p> }
+                    }
                   </div>
                 }
               }
