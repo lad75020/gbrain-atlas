@@ -31,6 +31,7 @@ test('confirms the fixed drain command by exact MCP job ID', async () => {
         '--queue', 'default', '--max-attempts', '1', '--timeout-ms', '600000',
       ]);
       assert.ok(options.timeout > 0 && options.maxBuffer > 0);
+      assert.ok(options.env?.PATH.split(':').includes('/Users/laurent/.bun/bin'), 'atom CLI must find Bun under launchd');
       return { stdout: JSON.stringify(job) };
     },
   });

@@ -5,7 +5,7 @@ import { setImmediate } from 'node:timers/promises';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createGraphStdioPool } from './graph-stdio.mjs';
 
-function fixture(context) {
+function fixture(context, options = { concurrency: 16 }) {
   const workers = [];
   let live = 0;
   let peak = 0;
@@ -34,9 +34,24 @@ function fixture(context) {
       } });
     };
     return client;
-  });
+  }, options);
   return { pool, workers, live: () => live, peak: () => peak };
 }
+
+test('default graph pool leaves database headroom and releases idle workers', async t => {
+  const { pool, workers, live, peak } = fixture(undefined, { idleMs: 10 });
+  t.after(() => pool.close());
+  const calls = Array.from({ length: 8 }, () => pool.call('get_links'));
+  for (let batch = 0; batch < 2; batch++) {
+    await setImmediate();
+    assert.equal(workers.length, 4);
+    await Promise.all(workers.map(worker => worker.reply()));
+  }
+  await Promise.all(calls);
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(peak(), 4);
+  assert.equal(live(), 0);
+});
 
 test('graph stdio caps concurrent requests at 16, removes aborted queued work and reuses workers', async t => {
   const context = new AsyncLocalStorage();

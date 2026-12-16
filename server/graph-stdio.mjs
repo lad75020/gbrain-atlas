@@ -1,16 +1,34 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createGBrainClient, nativeTransport } from './gbrain.mjs';
 
+// Limit the graph loaders' queued fan-out separately from the number of child processes.
 export const graphConcurrency = 16;
+const graphWorkerLimit = 4;
 const graphReads = new Set(['list_pages', 'get_page', 'get_links']);
 
-export function createGraphStdioPool(stdio = nativeTransport) {
+export function createGraphStdioPool(stdio = nativeTransport, { concurrency = graphWorkerLimit, idleMs = 5000 } = {}) {
   if (typeof stdio !== 'function') throw new TypeError('Graph stdio requires a transport factory');
   const shutdown = new AbortController();
   const idle = [];
   const active = new Set();
   const queue = new Set();
   let closing;
+  let idleTimer;
+
+  function closeClient(client) {
+    return client.close().catch(error => console.error('Graph stdio cleanup failed:', error));
+  }
+
+  function idleSweep() {
+    idleTimer = undefined;
+    for (const client of idle.splice(0)) {
+      const work = closeClient(client).finally(() => {
+        active.delete(work);
+        dispatch();
+      });
+      active.add(work);
+    }
+  }
 
   function workerTransport() {
     const transport = stdio();
@@ -36,12 +54,14 @@ export function createGraphStdioPool(stdio = nativeTransport) {
     } catch (error) {
       job.reject(job.options.signal.aborted ? job.options.signal.reason : error);
       // A cancelled or failed RPC may still be running in the child.
-      await client.close().catch(error => console.error('Graph stdio cleanup failed:', error));
+      await closeClient(client);
     }
   }
 
   function dispatch() {
-    while (!shutdown.signal.aborted && queue.size && active.size < graphConcurrency) {
+    clearTimeout(idleTimer);
+    idleTimer = undefined;
+    while (!shutdown.signal.aborted && queue.size && active.size < concurrency) {
       const job = queue.values().next().value;
       queue.delete(job);
       job.options.signal.removeEventListener('abort', job.abort);
@@ -51,6 +71,9 @@ export function createGraphStdioPool(stdio = nativeTransport) {
         dispatch();
       });
       active.add(work);
+    }
+    if (!shutdown.signal.aborted && idle.length && !active.size) {
+      idleTimer = setTimeout(idleSweep, idleMs).unref();
     }
   }
 
@@ -74,6 +97,7 @@ export function createGraphStdioPool(stdio = nativeTransport) {
     },
     close() {
       if (closing) return closing;
+      clearTimeout(idleTimer);
       shutdown.abort();
       closing = Promise.allSettled([...active, ...idle.splice(0).map(client => client.close())]);
       return closing;

@@ -14,6 +14,7 @@ function fixture(data = {}) {
     calls.push(args);
     assert.equal(file, '/fixture/gbrain');
     assert.equal(options.shell, false);
+    assert.ok(options.env?.PATH.split(':').includes('/Users/laurent/.bun/bin'), 'link CLI must find Bun under launchd');
     return output(args[0] === 'status' ? data.status ?? status : args.includes('--dry-run') ? data.preview ?? preview : data.receipt ?? receipt);
   });
   return { links, calls };

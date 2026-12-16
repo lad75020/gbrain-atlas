@@ -8,6 +8,7 @@ import { Settings } from './settings';
 import { PageRecovery } from './page-recovery';
 import { arrangeGraph } from './graph-layout';
 import { GraphPan } from './graph-pan';
+import { Galaxy } from './galaxy';
 import { arrangeHubOverview } from './hub-layout';
 import { historyTarget, recordPage, replayPage, type InspectorHistory } from './inspector-history';
 import { createNodeColors } from './node-colors';
@@ -17,6 +18,7 @@ type ThemePreference = 'system' | 'dark' | 'light';
 const ATLAS_TABS = [
   { id: 'hubs', label: 'Hub Overview' },
   { id: 'exact', label: 'Exact Rings' },
+  { id: 'galaxy', label: 'Galaxy' },
   { id: 'ranked', label: 'Server-ranked hubs' },
   { id: 'discovery', label: 'Find missing project links' },
   { id: 'search', label: 'Search' },
@@ -37,7 +39,7 @@ function savedTheme(): ThemePreference {
 
 @Component({
   selector: 'app-root',
-  imports: [DatePipe, NgTemplateOutlet, FormsModule, OperationsHealth, Settings, PageRecovery, GraphPan],
+  imports: [DatePipe, NgTemplateOutlet, FormsModule, OperationsHealth, Settings, PageRecovery, GraphPan, Galaxy],
   templateUrl: './app.html',
   styleUrl: './app.css',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -72,6 +74,7 @@ export class App implements OnInit {
   private discoveryRequest?: Subscription;
   private discoverySubscription?: Subscription;
   private readonly nodeColors = createNodeColors();
+  readonly typeColor = (type: string): string => this.nodeColors.get(type);
   private readonly systemDark = window.matchMedia('(prefers-color-scheme: dark)');
   readonly theme = signal<ThemePreference>(savedTheme());
   readonly systemIsDark = signal(this.systemDark.matches);
@@ -465,7 +468,7 @@ export class App implements OnInit {
     if (type === this.type()) return;
     this.type.set(type);
     if (this.activeTab() === 'ranked') this.loadRanked();
-    else if (this.activeTab() === 'hubs' || this.activeTab() === 'exact') this.clearSelection();
+    else if (this.activeTab() === 'hubs' || this.activeTab() === 'exact' || this.activeTab() === 'galaxy') this.clearSelection();
     this.load();
   }
   toggleLinkedPages() { this.linksOnly.update(value => !value); }
@@ -475,9 +478,10 @@ export class App implements OnInit {
     if (tab === this.activeTab()) return;
     if (this.activeTab() === 'discovery') this.discoverySubscription?.unsubscribe();
     this.activeTab.set(tab);
-    if (tab === 'hubs' || tab === 'exact') {
-      if (this.graphView() !== tab) {
-        this.graphView.set(tab);
+    if (tab === 'hubs' || tab === 'exact' || tab === 'galaxy') {
+      const scope = tab === 'galaxy' ? 'hubs' : tab;
+      if (this.graphView() !== scope) {
+        this.graphView.set(scope);
         this.scale.set(1);
         this.load();
       }
@@ -527,7 +531,7 @@ export class App implements OnInit {
   }
   focus() { if (this.selected()) { this.focused.set(true); this.scale.set(1); } }
   selectKey(event: KeyboardEvent, slug: string, sourceId: string) { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); this.select(slug, sourceId); } }
-  typeColor(type: string): string { return this.nodeColors.get(type); }
+
   clearConnections() {
     this.connectionRequest?.unsubscribe();
     this.connectionBusy.set(false);

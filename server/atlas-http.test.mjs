@@ -680,8 +680,12 @@ if (process.argv.some(arg => ['--serve-fixture', '--serve-ring-fixture', '--serv
       gbrain_run_doctor: { checks: [{ name: 'extract_atoms_backlog', status: 'ok', details: { backlog: 0 } }] },
     } });
     t.after(fixture.stop);
-    assert.equal((await setAuto(fixture.base, true)).status, 200);
-    await until(() => autoStatus(fixture.base), state => state?.enabled === false && state.linkBacklog === 0);
+    const client = await connectSocket(t, fixture.base);
+    client.send({ type: 'subscribe', id: 'drain', topic: 'drain' });
+    assert.equal((await client.next(frame => frame.id === 'drain')).data.auto.enabled, false);
+    client.send({ type: 'call', id: 'enable', op: 'operations.drain.auto', body: { enabled: true } });
+    assert.equal((await client.next(frame => frame.id === 'enable')).status, 200);
+    await client.next(frame => frame.id === 'drain' && frame.data?.auto?.enabled === false && frame.data.auto.linkBacklog === 0);
     assert.deepEqual(await fixture.linkArgs(), ['extract', '--stale', '--source-id', 'brain', '--limit', '25', '--json']);
     assert.equal(await fixture.submittedArgs(), null);
     assert.equal(await fixture.repairArgs(), null);
@@ -696,8 +700,11 @@ if (process.argv.some(arg => ['--serve-fixture', '--serve-ring-fixture', '--serv
     } });
     t.after(fixture.stop);
     const { base } = fixture;
-    assert.equal((await setAuto(base, true)).status, 200);
-    await until(() => drainStatus(base), state => state.job?.state === 'queued');
+    const client = await connectSocket(t, base);
+    client.send({ type: 'subscribe', id: 'drain', topic: 'drain' });
+    client.send({ type: 'call', id: 'enable', op: 'operations.drain.auto', body: { enabled: true } });
+    assert.equal((await client.next(frame => frame.id === 'enable')).status, 200);
+    await client.next(frame => frame.id === 'drain' && frame.data?.job?.state === 'queued');
     assert.equal((await runDrain(base)).status, 409);
     assert.equal((await runRepair(base)).status, 409);
     assert.equal((await fetch(`${base}/api/settings/transport`, {
@@ -1150,11 +1157,11 @@ if (process.argv.some(arg => ['--serve-fixture', '--serve-ring-fixture', '--serv
     assert.doesNotMatch(JSON.stringify(health), /private/);
   });
 
-  test('graph stream sends each page batch and reuses the listing for links', { timeout: 15000 }, async t => {
+  test('graph stream sends each page batch and reuses the listing for links', { timeout: 25000 }, async t => {
     const extraPages = Array.from({ length: 205 }, (_, i) => ({ ...sample, slug: `stream-${i}` }));
     const { base, graphCalls, stop } = await startFixture({ extraPages });
     t.after(stop);
-    const response = await fetch(`${base}/api/graph/stream`, { signal: AbortSignal.timeout(12000) });
+    const response = await fetch(`${base}/api/graph/stream`, { signal: AbortSignal.timeout(22000) });
     assert.match(response.headers.get('content-type'), /text\/event-stream/);
     const reader = response.body.getReader();
     const decoder = new TextDecoder();

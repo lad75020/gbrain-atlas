@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { complete, count } from './health-values.mjs';
+import { gbrainPath } from './gbrain.mjs';
 
 const batchSize = 25;
 const stale = ['extract', '--stale'];
@@ -20,7 +21,9 @@ export function createLinkExtraction(cli, sourceId = 'brain', execute = promisif
   async function json(args, timeout, signal) {
     try {
       signal?.throwIfAborted();
-      const { stdout } = await execute(cli, args, { timeout, signal, maxBuffer: 128 * 1024, killSignal: 'SIGKILL', shell: false });
+      const { stdout } = await execute(cli, args, {
+        env: { ...process.env, PATH: gbrainPath }, timeout, signal, maxBuffer: 128 * 1024, killSignal: 'SIGKILL', shell: false,
+      });
       const value = JSON.parse(stdout);
       return complete(value) ? value : null;
     } catch { return null; }

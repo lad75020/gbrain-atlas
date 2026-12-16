@@ -3,7 +3,7 @@
 ## Prerequisites
 
 - Node.js 22 or later and npm; `package.json` declares npm 12.1.0 as package manager. Install dependencies from the project's lockfile with `npm ci`. Sources: `README.md:5-8`, `package.json:12-13`, `package-lock.json`.
-- The local GBrain CLI configured in `server/gbrain.mjs`, with access to the intended brain. Atlas launches up to 16 `gbrain serve` stdio workers on demand for the live graph. With HTTP selected, other features also need a running MCP wrapper (default `http://127.0.0.1:4320/mcp`) exposing the `gbrain_*` tools.
+- The local GBrain CLI configured in `server/gbrain.mjs`, with access to the intended brain. Atlas launches up to four `gbrain serve` stdio workers on demand for the live graph and closes them after five seconds of pool inactivity to free database connections. With HTTP selected, other features also need a running MCP wrapper (default `http://127.0.0.1:4320/mcp`) exposing the `gbrain_*` tools.
 - Local browser access to `127.0.0.1`. The HTTP server binds this address only. The brain may contain private data; do not forward or publish the port. Source: `server/index.mjs:66-68`, `README.md:19`.
 - No credentials are stored or requested by this project. Any GBrain authentication or backend configuration is managed by the installed GBrain environment, not defined here. No Dockerfile, CI release pipeline, cloud hosting recipe, database migration or service-manager configuration was found in this repository at documentation time.
 

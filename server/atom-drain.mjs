@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { promisify } from 'node:util';
+import { gbrainPath } from './gbrain.mjs';
 import {
   atlasAutoDrainKeyPrefix, budgetCheck, createDrainInterlock, dailyBudget, drainJobs, drainName, drainQuery, knownDrainState, pendingDrainStates, readDrainQueue,
 } from './drain-health.mjs';
@@ -141,7 +142,7 @@ export function createAtomDrain(call, {
           // CLI backpressure covers waiting rows for this source and queue.
           // It cannot exclude arbitrary concurrent external submissions.
           ...(session ? ['--max-waiting', '1', '--idempotency-key', key] : []),
-        ], { timeout: deadlineMs, maxBuffer: 64 * 1024, killSignal: 'SIGKILL', shell: false });
+        ], { env: { ...process.env, PATH: gbrainPath }, timeout: deadlineMs, maxBuffer: 64 * 1024, killSignal: 'SIGKILL', shell: false });
         const job = JSON.parse(stdout);
         if (!matches(job) || job.coalesced === true ||
             history.some(entry => entry.job.id === job.id)) return uncertain();
