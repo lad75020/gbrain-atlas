@@ -85,16 +85,6 @@
 .delete-page{display:grid;place-items:center;min-width:36px;min-height:36px;border:1px solid #805955;border-radius:6px;background:transparent;color:#ffc1b5;cursor:pointer}.delete-page:hover:not(:disabled){background:#462728}.delete-page:disabled{opacity:.55;cursor:wait}.inspector-status{margin:12px}
 .shell[data-theme=light] .delete-page{border-color:#c49387;color:#922e24}.shell[data-theme=light] .delete-page:hover:not(:disabled){background:#f9e7dd}
 .shell[data-theme=light] button:focus-visible,.shell[data-theme=light] select:focus-visible,.shell[data-theme=light] [role=button]:focus-visible,.shell[data-theme=light] .search:focus-within{outline-color:#08785b}
-.shell[data-theme=light] app-settings {
-  color: #233f47;
-  --settings-text: #233f47;
-  --settings-surface: #f4faf8;
-  --settings-control: #fff;
-  --settings-border: #b8cfcc;
-  --settings-muted: #385862;
-  --settings-error: #8e2c20;
-}
-
 .atlas-panel {
   border: 1px solid #536b75;
   border-radius: 8px;

@@ -18,9 +18,11 @@ import type { Graph, Page } from './models';
 })
 export class Galaxy implements AfterViewInit, OnDestroy {
   readonly graph = input.required<Graph>();
+  readonly linksLoading = input(false);
   readonly typeColor = input.required<(type: string) => string>();
   readonly inspect = output<Page>();
-  readonly scene = computed(() => galaxyLayout(this.graph()));
+  // Keep the interim render responsive while connection batches are arriving.
+  readonly scene = computed(() => galaxyLayout(this.graph(), !this.linksLoading()));
   readonly colors = computed(() => new Map(
     [...new Set(this.graph().pages.map(page => page.type))].sort().map(type => [type, this.typeColor()(type)]),
   ));

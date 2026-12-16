@@ -13,7 +13,8 @@ import { createStalePageRepair } from './stale-page-repair.mjs';
 import { atlasPerformance } from './performance.mjs';
 import { createLinkExtraction } from './link-extraction.mjs';
 import { editableMarkdown, exactPage, malformedReport, markdownChange, validSlug, validSource } from './malformed-pages.mjs';
-import { listTrash, matchesPage, pageHistory } from './page-recovery.mjs';
+import { addTrashLinkCounts, listTrash, localTrashLinkCounts, localTrashReview, matchesPage, pageHistory } from './page-recovery.mjs';
+import { deletionPlan, deleteExclusivePages, localDeletionRead, softDeletePage } from './page-deletion.mjs';
 
 import { rankHubs, traverse, validGraphSlug } from './connections.mjs';
 import { createProjectDiscovery } from './project-discovery.mjs';
@@ -194,10 +195,48 @@ operation('operations.malformed', 'get', '/api/operations/malformed-pages', brai
 const markdownRead = { include_content: true, content_only: true, body: 'full' };
 const validRevision = value => typeof value === 'string' && value.length > 0 && value.length <= 256;
 
+let trashLinkCounts;
+let trashReview, trashReviewRunning = false;
+operation('trash.review', 'get', '/api/trash/review', brainRoute(async (req, res, { mode }) => {
+  if (req.headers?.['sec-fetch-site'] === 'cross-site') return res.status(403).json({ error: 'Trash review requires a local request.' });
+  if (mode !== 'http' || !trashReview) return res.status(403).json({ error: 'Trash review requires the owner-local PostgreSQL connection.' });
+  if (trashReviewRunning) return res.status(409).json({ error: 'A Trash review is already running.' });
+  trashReviewRunning = true;
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  res.once('close', abort);
+  const signal = req.signal ? AbortSignal.any([req.signal, controller.signal]) : controller.signal;
+  try {
+    const result = await trashReview(signal);
+    res.set('Cache-Control', 'no-store').json(result);
+  } catch {
+    if (!signal.aborted) res.status(503).json({ error: 'Trash review could not finish.' });
+  } finally {
+    res.off('close', abort);
+    trashReviewRunning = false;
+  }
+}));
 operation('trash.list', 'get', '/api/trash', brainRoute(async (req, res, { call, mode }) => {
   const raw = req.query.offset ?? '0';
   if (typeof raw !== 'string' || !/^\d{1,8}$/.test(raw)) return res.status(400).json({ error: 'Invalid Trash offset' });
-  res.json({ ...await listTrash(call, Number(raw)), canRestore: mode === 'http' });
+  const page = await listTrash(call, Number(raw), { signal: req.signal });
+  if (mode === 'http') await addTrashLinkCounts(page.items, trashLinkCounts, req.signal);
+  res.json({ ...page, canRestore: mode === 'http' });
+}));
+
+operation('trash.detail', 'get', '/api/trash/page', brainRoute(async (req, res, { call }) => {
+  const { slug, sourceId, deletedAt } = req.query;
+  if (!validSlug(slug) || !validSource(sourceId) || typeof deletedAt !== 'string' ||
+      deletedAt.length > 50 || !Number.isFinite(Date.parse(deletedAt))) {
+    return res.status(400).json({ error: 'Invalid deleted page identity' });
+  }
+  const page = await call('get_page', { slug, source_id: sourceId, include_deleted: true });
+  if (page?.error && page.error !== 'page_not_found') throw new Error('GBrain refused the deleted page lookup');
+  if (!matchesPage(page, slug, sourceId) || page.deleted_at !== deletedAt) {
+    return res.status(404).json({ error: 'This deletion is no longer available. Reload Trash.' });
+  }
+  res.set('Cache-Control', 'no-store');
+  res.json({ page: asPage(page), deletedAt, revision: null, outgoing: [], incoming: [] });
 }));
 
 operation('page.history', 'get', '/api/page/history', brainRoute(async (req, res, { call, mode }) => {
@@ -410,26 +449,52 @@ operation('trash.restore', 'post', '/api/trash/restore', { middleware: [requireL
   res.sendStatus(204);
 }));
 
+let deletionRead;
+let deletionInProgress = false;
+const validDelete = (slug, sourceId, revision) => typeof slug === 'string' && !!slug && slug.length <= 300 &&
+  validSource(sourceId) && validRevision(revision);
+
+operation('page.delete.preview', 'get', '/api/page/delete-preview', httpWrite(async (req, res) => {
+  const { slug, sourceId, revision } = req.query;
+  if (!validDelete(slug, sourceId, revision)) return res.status(400).json({ error: 'Invalid page identity or revision' });
+  if (!deletionRead) return res.status(503).json({ error: 'Complete link verification is unavailable.' });
+  try {
+    const { children, confirmation } = await deletionPlan(http.call, deletionRead, { slug, source_id: sourceId }, revision, AbortSignal.timeout(85_000));
+    res.json({ confirmation, children: children.map(({ slug, source_id, title, depth }) => ({ slug, source_id, title, depth })) });
+  } catch {
+    res.status(409).json({ error: 'Could not verify which pages are linked only to this page.' });
+  }
+}));
+
 operation('page.delete', 'delete', '/api/page', { middleware: [requireLocalWrite, express.json({ limit: '4kb' })], maxBody: 4096 }, httpWrite(async (req, res) => {
   const { call } = http;
-  const { slug, sourceId, revision } = req.body ?? {};
-  if (typeof slug !== 'string' || !slug || slug.length > 300 ||
-    typeof sourceId !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(sourceId) ||
-    typeof revision !== 'string' || !revision || revision.length > 256) {
+  const { slug, sourceId, revision, confirmation } = req.body ?? {};
+  if (!validDelete(slug, sourceId, revision) || (confirmation !== undefined &&
+    (typeof confirmation !== 'string' || !/^[a-f0-9]{64}$/.test(confirmation)))) {
     return res.status(400).json({ error: 'Invalid page identity or revision' });
   }
-  const target = { slug, source_id: sourceId };
-  const matches = page => page?.slug === slug && page.source_id === sourceId && !page.resolved_slug;
-  const before = await call('get_page', target);
-  if (!before || before.error === 'page_not_found') return res.status(404).json({ error: 'Page not found' });
-  if (before.error) throw new Error('GBrain refused the pre-deletion read');
-  if (!matches(before) || before.revision !== revision) return res.status(409).json({ error: 'The page changed. Reopen it before deleting.' });
-  const receipt = await call('delete_page', { ...target, expected_revision: revision, purge: false, request_id: randomUUID() });
-  if (receipt?.error) throw new Error('GBrain refused the deletion');
-  const after = await call('get_page', { ...target, include_deleted: true });
-  if (!matches(after) || !after.deleted_at) throw new Error('GBrain deletion could not be verified');
-  invalidateHealth();
-  res.sendStatus(204);
+  if (deletionInProgress) return res.status(409).json({ error: 'A page deletion is already running.' });
+  deletionInProgress = true;
+  try {
+    const target = { slug, source_id: sourceId };
+    if (confirmation !== undefined) {
+      if (!deletionRead) return res.status(503).json({ error: 'Complete link verification is unavailable.' });
+      let result;
+      try { result = await deleteExclusivePages(call, deletionRead, target, revision, confirmation, AbortSignal.timeout(270_000)); }
+      catch { return res.status(409).json({ error: 'The page or its links changed or could not be verified. Open the delete preview again.' }); }
+      if (!result) return res.status(409).json({ error: 'The linked pages changed. Open the delete preview again.' });
+      invalidateHealth();
+      return res.json(result);
+    }
+    const matches = page => page?.slug === slug && page.source_id === sourceId && !page.resolved_slug;
+    const before = await call('get_page', target);
+    if (!before || before.error === 'page_not_found') return res.status(404).json({ error: 'Page not found' });
+    if (before.error) throw new Error('GBrain refused the pre-deletion read');
+    if (!matches(before) || before.revision !== revision) return res.status(409).json({ error: 'The page changed. Reopen it before deleting.' });
+    await softDeletePage(call, target, revision);
+    invalidateHealth();
+    res.sendStatus(204);
+  } finally { deletionInProgress = false; }
 }));
 
 const graphStream = graphRoute(async (req, res, call, signal) => {
@@ -506,7 +571,7 @@ app.use((error, _req, res, _next) => {
   res.status(502).json({ error: 'GBrain request failed. Check that the local GBrain MCP service is available.' });
 });
 
-export function startAtlas({ trustedOperationsMcpUrl = defaultMcpUrl, stdio, graphStdio, executeModel } = {}) {
+export function startAtlas({ trustedOperationsMcpUrl = defaultMcpUrl, stdio, graphStdio, executeModel, readTrashLinkCounts, reviewTrash } = {}) {
   graph = createGraphStdioPool(graphStdio);
   discovery = createProjectDiscovery(() => changed('discovery'));
   const url = configuredMcpUrl();
@@ -516,6 +581,9 @@ export function startAtlas({ trustedOperationsMcpUrl = defaultMcpUrl, stdio, gra
   const autoDrainEnabled = () => atomDrain.autoStatus().enabled;
   http = createGBrainClient({ url, trustedMcpUrl: trustedMcp ? trustedOperationsMcpUrl : undefined });
   trustedAuthoring = trustedMcp;
+  deletionRead = trustedMcp ? localDeletionRead(process.env.ATLAS_GBRAIN_CLI) : null;
+  trashLinkCounts = trustedMcp ? (readTrashLinkCounts ?? localTrashLinkCounts(process.env.ATLAS_GBRAIN_CLI)) : null;
+  trashReview = trustedMcp ? (reviewTrash ?? localTrashReview(process.env.ATLAS_GBRAIN_CLI)) : null;
   authoring = createAuthoring(http);
   settings = createSettings({
     http, budget: process.env.ATLAS_DRAIN_DAILY_USD,

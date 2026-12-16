@@ -12,6 +12,43 @@ import { tmpdir } from 'node:os';
 const sample = { slug: 'fixture/page', source_id: 'brain', title: 'Disposable fixture', type: 'note', revision: 'r1', created_at: '2026-02-28T00:00:00.000Z', updated_at: '2026-03-01T00:00:00.000Z' };
 const later = { ...sample, slug: 'fixture/later', title: 'Later fixture', created_at: '2026-03-01T23:59:59.999Z', updated_at: '2026-03-02T00:00:00.000Z' };
 
+function deletionFixture() {
+  const child = { ...later, title: 'Exclusive fixture', type: 'conversation' };
+  const shared = { ...child, slug: 'fixture/shared', title: 'Shared fixture' };
+  const atom = { ...sample, slug: 'fixture/atom', title: 'Exclusive atom', type: 'atom' };
+  const sharedAtom = { ...atom, slug: 'fixture/shared-atom', title: 'Shared atom' };
+  const pages = [{ ...sample, type: 'project' }, child, shared, atom, sharedAtom];
+  const hidden = { ...sample, source_id: 'other', slug: 'fixture/hidden', type: 'project' };
+  const edge = (from, to, link_source = 'fixture') => ({ from_slug: from.slug, from_source_id: from.source_id, to_slug: to.slug,
+    to_source_id: to.source_id, link_type: 'mentions', link_source });
+  const [project] = pages;
+  const edges = [edge(child, project), edge(project, shared), edge(shared, hidden), edge(atom, child, 'atom-provenance'),
+    edge(child, sharedAtom, 'atom-provenance'), edge(shared, sharedAtom, 'atom-provenance')];
+  const at = args => pages.find(page => page.slug === args.slug && page.source_id === args.source_id);
+  return { extraPages: pages, deletionGraph: { pages: [...pages, hidden], edges }, operations: {
+    gbrain_search: () => [{ ...sample, score: 1 }],
+    gbrain_get_links: () => [], gbrain_get_backlinks: () => [],
+    gbrain_get_page: args => {
+      const page = at(args);
+      return page && (args.include_deleted || !page.deleted_at) ? page : { error: 'page_not_found' };
+    },
+    gbrain_list_pages: args => pages.filter(page => args.include_deleted || !page.deleted_at),
+    gbrain_delete_page: args => {
+      const page = at(args);
+      if (!page || page.deleted_at || args.purge !== false || args.expected_revision !== page.revision) return { error: 'conflict' };
+      page.deleted_at = new Date().toISOString();
+      return { status: 'committed' };
+    },
+    gbrain_restore_page: args => {
+      const page = at(args);
+      if (!page?.deleted_at || page.revision !== args.expected_revision) return { error: 'conflict' };
+      page.deleted_at = null;
+      page.revision = randomUUID();
+      return { status: 'restored', revision: page.revision };
+    },
+  } };
+}
+
 const authoringRevision = '26bee468-1b28-41d0-a55f-2903387f40b2';
 const tailHash = 'a'.repeat(64);
 const fixtureMarkdown = '---\ntitle: Disposable fixture\ntype: note\n---\nOriginal fixture body\n';
@@ -92,7 +129,7 @@ function authoringFixture({ quotedTitle = false } = {}) {
 }
 
 // The standalone mode also gives browser tests a disposable backend using the real Atlas server.
-async function startFixture({ operations = {}, budget = '2', drain = {}, repair = {}, extraPages = [], pauseGraph = false, devOrigin } = {}) {
+async function startFixture({ operations = {}, budget = '2', drain = {}, repair = {}, extraPages = [], pauseGraph = false, devOrigin, deletionGraph } = {}) {
   const calls = [];
   const graphCalls = [];
   const graphEvents = new EventEmitter();
@@ -111,6 +148,15 @@ async function startFixture({ operations = {}, budget = '2', drain = {}, repair 
   await writeFile(cli, `#!${process.execPath}
 import { existsSync, writeFileSync } from 'node:fs';
 const args = process.argv.slice(2);
+const deletion = ${JSON.stringify(deletionGraph ?? null)};
+if (args[0] === 'call' && deletion) {
+  const query = JSON.parse(args[2]);
+  const [slug, source] = args[1] === 'get_links' ? ['from_slug', 'from_source_id'] : ['to_slug', 'to_source_id'];
+  const value = args[1] === 'get_page' ? deletion.pages.find(p => p.slug === query.slug && p.source_id === query.source_id) :
+    deletion.edges.filter(e => e[slug] === query.slug && e[source] === query.source_id);
+  console.log(JSON.stringify(value ?? { error: 'page_not_found' }));
+  process.exit(0);
+}
 if (args[0] === 'status') {
   console.log(JSON.stringify({ complete: true, queue: { active: 0, waiting: 0 }, locks: [] }));
   process.exit(0);
@@ -193,7 +239,7 @@ process.exitCode = ${repair.exitCode ?? 0};
         if (params.name === 'gbrain_run_doctor') await gate.autoBacklog;
         await new Promise(resolve => setTimeout(resolve, 40));
         value = operations[params.name];
-        if (typeof value === 'function') value = value(args);
+        if (typeof value === 'function') value = await value(args);
         if (value === 'denied') {
           return { jsonrpc: '2.0', id, error: { code: -32601, message: 'private upstream error' } };
         }
@@ -286,6 +332,10 @@ process.exitCode = ${repair.exitCode ?? 0};
      process.on('message', ({ peer, response }) => peers.get(peer)?.send(response));
      startAtlas({
        ${drain.trusted === false || repair.trusted === false ? '' : 'trustedOperationsMcpUrl: process.env.GBRAIN_MCP_URL,'}
+       ${process.argv.includes('--serve-trash-fixture') ? 'readTrashLinkCounts: async targets => targets.map(t => ({ ordinal: t.ordinal, count: Number(t.slug.split("-").at(-1)) % 4 })),' : 'readTrashLinkCounts: async () => [],'}
+       reviewTrash: async () => ({ deleted: 903, projects: 2, checked: 902, comparisons: 1804, matches: [
+         { slug: 'fixture/trash-899', sourceId: 'brain', deletedAt: '2026-12-16T00:14:59.000Z', projectTitle: 'Fixture project' },
+       ] }),
        graphStdio() {
          const [client, server] = InMemoryTransport.createLinkedPair();
          const peer = nextPeer++;
@@ -347,6 +397,31 @@ if (process.argv.includes('--serve-authoring-fixture')) {
   const stop = () => void fixture.stop().then(() => process.exit(0));
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
+} else if (process.argv.includes('--serve-trash-fixture')) {
+  const rows = Array.from({ length: 903 }, (_, i) => ({ ...sample, slug: `fixture/trash-${i}`,
+    title: `Trash fixture ${i}`, compiled_truth: `Review body ${i}`, tags: ['review'],
+    deleted_at: new Date(Date.UTC(2026, 11, 16, 0, 0, i)).toISOString() }));
+  const fixture = await startFixture({ operations: {
+    gbrain_list_pages: async args => {
+      if (!args.include_deleted) return [];
+      if (args.offset >= 900) await new Promise(resolve => setTimeout(resolve, 6000));
+      return rows.filter(row => row.deleted_at).slice(args.offset, args.offset + args.limit);
+    },
+    gbrain_get_page: args => rows.find(row => row.slug === args.slug && (args.include_deleted || !row.deleted_at)) ?? { error: 'page_not_found' },
+    gbrain_restore_page: args => {
+      const row = rows.find(row => row.slug === args.slug && row.source_id === args.source_id && row.revision === args.expected_revision);
+      if (!row?.deleted_at) return { error: 'conflict' };
+      row.deleted_at = null;
+      row.revision = randomUUID();
+      return { status: 'restored', revision: row.revision };
+    },
+  } });
+  console.log(fixture.base);
+  process.once('SIGTERM', () => fixture.stop());
+} else if (process.argv.includes('--serve-deletion-fixture')) {
+  const fixture = await startFixture(deletionFixture());
+  console.log(fixture.base);
+  process.once('SIGTERM', () => fixture.stop());
 } else if (process.argv.some(arg => ['--serve-fixture', '--serve-ring-fixture', '--serve-malformed-fixture', '--serve-connections-fixture'].includes(arg))) {
   const connectionsFixture = process.argv.includes('--serve-connections-fixture');
   const ringFixture = process.argv.includes('--serve-ring-fixture');
@@ -441,6 +516,76 @@ if (process.argv.includes('--serve-authoring-fixture')) {
   process.once('SIGTERM', () => fixture.stop());
   process.once('SIGINT', () => fixture.stop());
 } else {
+  test('Trash review returns coverage and rejects cross-site requests', async t => {
+    const { base, stop } = await startFixture();
+    t.after(stop);
+    const url = `${base}/api/trash/review`;
+    const response = await fetch(url);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    const review = await response.json();
+    assert.equal(review.deleted, 903);
+    assert.equal(review.comparisons, 1804);
+    assert.equal(review.matches[0].projectTitle, 'Fixture project');
+    assert.equal((await fetch(url, { headers: { 'Sec-Fetch-Site': 'cross-site' } })).status, 403);
+    const client = await connectSocket(t, base);
+    client.send({ type: 'call', id: 'trash-review', op: 'trash.review', query: {} });
+    const frame = await client.next(value => value.id === 'trash-review');
+    assert.equal(frame.status, 200);
+    assert.deepEqual(frame.data, review);
+  });
+
+  test('Trash detail requires the exact tombstone and exposes no write revision', async t => {
+    const deletedAt = '2026-12-16T18:26:27.000Z';
+    const page = { ...sample, deleted_at: deletedAt, compiled_truth: 'Deleted page body' };
+    const { base, stop, calls } = await startFixture({ operations: {
+      gbrain_get_page: args => args.include_deleted ? page : { error: 'page_not_found' },
+    } });
+    t.after(stop);
+    const query = { slug: sample.slug, sourceId: sample.source_id, deletedAt };
+    const get = changes => fetch(`${base}/api/trash/page?${new URLSearchParams({ ...query, ...changes })}`);
+    const response = await get({});
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    const detail = await response.json();
+    assert.equal(detail.page.content, 'Deleted page body');
+    assert.equal(detail.deletedAt, deletedAt);
+    assert.equal(detail.revision, null);
+    assert.deepEqual(calls.filter(call => call.name === 'gbrain_get_page').map(call => call.arguments), [
+      { slug: sample.slug, source_id: sample.source_id, include_deleted: true },
+    ]);
+    assert.equal((await get({ sourceId: 'other' })).status, 404);
+    assert.equal((await get({ deletedAt: '2026-12-16T18:27:00.000Z' })).status, 404);
+    assert.equal((await get({ deletedAt: 'invalid' })).status, 400);
+    page.deleted_at = null;
+    assert.equal((await get({})).status, 404);
+  });
+
+  test('exclusive deletion keeps shared pages and supports Trash recovery', async t => {
+    const { base, stop, calls } = await startFixture(deletionFixture());
+    t.after(stop);
+    const body = { slug: sample.slug, sourceId: sample.source_id, revision: sample.revision };
+    const headers = { Origin: base, 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'same-origin' };
+    const preview = await fetch(`${base}/api/page/delete-preview?${new URLSearchParams(body)}`);
+    assert.equal(preview.status, 200);
+    const { children, confirmation } = await preview.json();
+    assert.deepEqual(children.map(page => [page.slug, page.depth]), [[later.slug, 1], ['fixture/atom', 2]]);
+    const remove = confirmation => fetch(`${base}/api/page`, { method: 'DELETE', headers,
+      body: JSON.stringify({ ...body, confirmation }) });
+    assert.equal((await remove('0'.repeat(64))).status, 409);
+    assert.equal(calls.filter(call => call.name === 'gbrain_delete_page').length, 0);
+    const result = await remove(confirmation).then(response => response.json());
+    assert.deepEqual(result, { state: 'deleted', deleted: ['fixture/atom', later.slug, sample.slug].map(slug => ({ slug, sourceId: 'brain' })) });
+    const { items } = await fetch(`${base}/api/trash`).then(response => response.json());
+    assert.deepEqual(new Set(items.map(item => item.slug)), new Set([sample.slug, later.slug, 'fixture/atom']));
+    for (const { slug, sourceId, deletedAt } of items) {
+      const restored = await fetch(`${base}/api/trash/restore`, { method: 'POST', headers,
+        body: JSON.stringify({ slug, sourceId, deletedAt }) });
+      assert.equal(restored.status, 204);
+    }
+    assert.deepEqual((await fetch(`${base}/api/trash`).then(response => response.json())).items, []);
+  });
+
   function runOperation(base, operation, { origin = base, body = '{}', site = 'same-origin', type = 'application/json', encoding } = {}) {
     return fetch(`${base}/api/operations/${operation}`, {
       method: 'POST', headers: { Origin: origin, 'Content-Type': type, 'Sec-Fetch-Site': site,

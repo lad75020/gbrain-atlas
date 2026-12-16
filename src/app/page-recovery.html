@@ -1,23 +1,79 @@
 <ng-template #trashPanel>
+  <div #trashView class="trash-view">
+  <div class="trash-header">
+    <button class="outline" type="button" aria-label="Reload Trash" title="Reload Trash" [disabled]="busy() || reviewingTrash()" (click)="loadTrash(0)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10a8 8 0 1 0-2 8M20 4v6h-6" /></svg>
+    </button>
+    <button class="outline" type="button" aria-label="Double check Trash" title="Double check against project memories" [disabled]="reviewingTrash() || restoring()" (click)="reviewProjects()">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m2 12 5 5L18 6m-6 10 1 1L22 8" /></svg>
+    </button>
+    <button class="outline trash-flag" type="button" aria-label="Marked as belonging to project" title="Marked as belonging to project" [attr.aria-pressed]="flaggedOnly()" (click)="toggleTrashFilter('flagged')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 21V4m0 1c5-5 9 5 14 0v10c-5 5-9-5-14 0" /></svg>
+    </button>
+    <button class="outline" type="button" aria-label="Multiple links" title="Multiple links" [attr.aria-pressed]="multipleLinksOnly()" (click)="toggleTrashFilter('multipleLinks')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10 13 4-4m-6 7-1 1a3.5 3.5 0 0 1-5-5l4-4a3.5 3.5 0 0 1 5 0m2 8a3.5 3.5 0 0 0 5 0l4-4a3.5 3.5 0 0 0-5-5l-1 1" /></svg>
+    </button>
+    <span role="status">
+      @if (restoring()) {
+        Restoring page…
+      } @else if (busy()) {
+        <span class="trash-spinner" aria-hidden="true"></span>
+        <span class="trash-sr-only">Checking for deleted pages…</span>
+      }
+    </span>
+  </div>
+  <div role="status" [hidden]="!reviewStatus()">{{ reviewStatus() }}</div>
   @if (error()) { <p role="alert">{{ error() }}</p> }
-  @if (busy()) { <p role="status">Working…</p> }
-  <p>Soft-deleted pages. GBrain may purge them after the recovery window; Atlas does not permanently delete pages.</p>
-  @if (trash().length) {
-    <ul>
-      @for (item of trash(); track key(item)) {
-        <li><strong>{{ item.title }}</strong><small>{{ item.sourceId }} / {{ item.slug }}</small>
-          <small>Deleted {{ item.deletedAt | date:'MMM d, y, HH:mm':'UTC' }} UTC</small>
-          <button type="button" [disabled]="busy() || !canRestore()" (click)="restore(item)">Restore</button>
+  @if (filteredTrash().length) {
+    <ul #trashRows class="trash-rows" id="trash-results">
+      @for (item of pageItems(); track key(item)) {
+        <li class="trash-row">
+          <button type="button" class="outline trash-open" aria-controls="page-inspector" (click)="inspect.emit(item)">
+            <span class="trash-title">
+              <strong [title]="item.title">{{ item.title }}</strong>
+              @if (matchingProject(item); as project) {
+                <span class="trash-flag" [title]="'Potential match: ' + project">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 21V4m0 1c5-5 9 5 14 0v10c-5 5-9-5-14 0" /></svg>
+                  <span class="trash-sr-only">Potential match: {{ project }}</span>
+                </span>
+              }
+            </span>
+            <small [title]="item.sourceId + ' / ' + item.slug">{{ item.sourceId }} / {{ item.slug }}</small>
+            <small class="trash-meta">
+              <time [attr.datetime]="item.deletedAt" [title]="'Deleted ' + (item.deletedAt | date:'medium':'UTC') + ' UTC'">{{ item.deletedAt | date:'yyyy-MM-dd HH:mm':'UTC' }} UTC</time>
+              <span class="trash-link-count">
+                @if (item.linkCount !== undefined) {
+                  {{ item.linkCount }} {{ item.linkCount === 1 ? 'link' : 'links' }}
+                } @else {
+                  <span aria-hidden="true">— links</span><span class="trash-sr-only">Link count unavailable</span>
+                }
+              </span>
+            </small>
+          </button>
+          <button class="outline trash-restore" type="button" title="Restore page" [attr.aria-label]="'Restore ' + item.title" [disabled]="restoring() || !canRestore()" (click)="restore(item)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2.6 7.4M3 5v6h6" /></svg>
+          </button>
         </li>
       }
     </ul>
   } @else if (!busy() && !error()) {
-    <p>{{ nextOffset() === null ? 'No deleted pages found.' : 'No deleted pages found on the pages checked so far.' }}</p>
+    @if (filterEmptyMessage(); as message) { <p role="status">{{ message }}</p> }
   }
-  @if (nextOffset(); as offset) {
-    <button type="button" [disabled]="busy()" (click)="loadTrash(offset)">Scan next batch</button>
+  @if (!busy() && nextOffset(); as offset) {
+    <div><button class="outline" type="button" (click)="loadTrash(offset)">Continue scanning</button></div>
   }
-  <button type="button" [disabled]="busy()" (click)="loadTrash(0)">Reload Trash</button>
+  @if (filteredTrash().length) {
+    <nav class="trash-pager" aria-label="Trash pagination">
+      <button class="outline" type="button" aria-label="Previous page" title="Previous page" aria-controls="trash-results" [disabled]="pageIndex() === 0" (click)="changeTrashPage(-1)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m15 6-6 6 6 6" /></svg>
+      </button>
+      <span aria-live="polite">Page {{ pageIndex() + 1 }} of {{ pageCount() }} · {{ filteredTrash().length }} found</span>
+      <button class="outline" type="button" aria-label="Next page" title="Next page" aria-controls="trash-results" [disabled]="pageIndex() + 1 >= pageCount()" (click)="changeTrashPage(1)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
+      </button>
+    </nav>
+  }
+  </div>
 </ng-template>
 
 <dialog #panel aria-labelledby="page-recovery-title">

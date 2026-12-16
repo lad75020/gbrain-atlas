@@ -11,10 +11,12 @@ export interface Page {
 }
 export interface Link { from: string; to: string; type: string; source: string }
 export interface Graph { pages: Page[]; links: Link[]; linkErrors: number; dateField?: DateField }
-export interface Detail { page: Page; revision?: string | null; outgoing: Link[]; incoming: Link[] }
+export interface Detail { page: Page; revision?: string | null; deletedAt?: string; outgoing: Link[]; incoming: Link[] }
 export interface PageTarget { slug: string; sourceId: string }
-export interface TrashItem extends PageTarget { title: string; deletedAt: string }
+export interface TrashItem extends PageTarget { title: string; deletedAt: string; linkCount?: number }
 export interface TrashPage { items: TrashItem[]; nextOffset: number | null; canRestore: boolean }
+export interface TrashProjectMatch extends PageTarget { deletedAt: string; projectTitle: string }
+export interface TrashReview { deleted: number; projects: number; checked: number; comparisons: number; matches: TrashProjectMatch[] }
 export interface PageHistory { partial: boolean; versions: { at: string; title: string; reason: string | null }[] }
 export interface MalformedReport {
   at: string | null;

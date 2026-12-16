@@ -100,7 +100,7 @@
       @for (page of draft.pages; track page.slug) {
         <details open><summary>{{ page.slug }}</summary><pre>{{ page.content }}</pre></details>
       }
-      <button type="button" (click)="commitBatch()" [disabled]="busy()">Commit reviewed batch</button>
+      <button class="primary" type="button" (click)="commitBatch()" [disabled]="busy()">Commit reviewed batch</button>
       <button type="button" (click)="preview.set(undefined)" [disabled]="busy()">Back to draft</button>
     </section>
   } @else {
@@ -128,9 +128,9 @@
             <li>{{ page.slug }} <button type="button" (click)="removePage($index)">Remove</button></li>
           }
         </ul>
-        <button type="button" (click)="previewBatch()" [disabled]="!sourceId() || !batch().length || !!slug() || !!content().trim()">Preview batch</button>
+        <button class="primary" type="button" (click)="previewBatch()" [disabled]="!sourceId() || !batch().length || !!slug() || !!content().trim()">Preview batch</button>
       } @else {
-        <button type="button" (click)="submitPage()"
+        <button class="primary" type="button" (click)="submitPage()"
           [disabled]="!sourceId() || !content().trim() || (mode() !== 'capture' && !slug()) || ((mode() === 'replace' || mode() === 'append') && !baseline())">
           {{ mode() === 'capture' ? 'Capture note' : mode() === 'append' ? 'Append text' : mode() === 'replace' ? 'Replace page' : 'Create page' }}
         </button>

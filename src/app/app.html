@@ -120,7 +120,13 @@
                     <ul class="discovery-candidates">
                       @for (candidate of scan.candidates; track candidate.id) {
                         <li>
-                          <strong>{{ candidate.from.title }} → {{ candidate.to.title }}</strong>
+                          <div class="discovery-endpoints">
+                            <button type="button" class="outline" (click)="select(candidate.from.slug, candidate.from.source_id)"
+                              [attr.aria-label]="'Inspect ' + candidate.from.title + ' (' + candidate.from.source_id + '/' + candidate.from.slug + ')'">{{ candidate.from.title }}</button>
+                            <span aria-hidden="true">→</span>
+                            <button type="button" class="outline" (click)="select(candidate.to.slug, candidate.to.source_id)"
+                              [attr.aria-label]="'Inspect ' + candidate.to.title + ' (' + candidate.to.source_id + '/' + candidate.to.slug + ')'">{{ candidate.to.title }}</button>
+                          </div>
                           <small>{{ candidate.from.source_id }}/{{ candidate.from.slug }} → {{ candidate.to.source_id }}/{{ candidate.to.slug }}</small>
                           <small>{{ candidate.reason }} @if (candidate.cosine !== null) { · raw cosine {{ candidate.cosine }} }</small>
                           @if (candidate.message) { <small>{{ candidate.message }}</small> }
@@ -240,7 +246,7 @@
       @if (graph().linkErrors && !linksLoading() && !linksError()) { <div class="alert" role="status">{{ graph().linkErrors }} page link lookups failed; this graph may be incomplete. <button (click)="retryLinks()">Retry links</button></div> }
       @if (activeTab() === 'galaxy') {
         @if (loading()) { <p role="status">Loading pages…</p> }
-        @else if (graph().pages.length) { <atlas-galaxy [graph]="graph()" [typeColor]="typeColor" (inspect)="select($event.slug, $event.sourceId)" /> }
+        @else if (graph().pages.length) { <atlas-galaxy [graph]="graph()" [linksLoading]="linksLoading()" [typeColor]="typeColor" (inspect)="select($event.slug, $event.sourceId)" /> }
         @else if (!error()) { <p>No pages in this view. Try another page type.</p> }
       } @else {
       <div class="canvas-wrap">
@@ -295,7 +301,7 @@
     </ng-template>
   </main>
 
-  <aside class="inspector" aria-label="Page details">
+  <aside #inspector id="page-inspector" class="inspector" aria-label="Page details" tabindex="-1">
     <div class="inspector-top"><span>INSPECTOR</span>
       <div class="page-actions">
         <button type="button" class="outline history-button" aria-label="Back" title="Back" (click)="navigateHistory(-1)" [disabled]="!canGoBack()">
@@ -307,7 +313,7 @@
         <button type="button" class="outline history-button" aria-label="Version history" title="Version history" (click)="openVersionHistory()" [disabled]="!canOpenVersionHistory()">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4v5h5M3 9a9 9 0 1 1 0 6m9-7v5l3 2" /></svg>
         </button>
-        @if (!detailLoading() && detail(); as item) {
+        @if (!detailLoading() && !detail()?.deletedAt && detail(); as item) {
           <button type="button" class="outline history-button" aria-label="Write to selected page" aria-haspopup="dialog" title="Write to selected page" (click)="authoring.open('append', item.page)">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m4 16-.5 4.5L8 20 20 8l-4-4L4 16Zm10-10 4 4" /></svg>
           </button>
@@ -318,7 +324,7 @@
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m4 16-.5 4.5L8 20 20 8l-4-4L4 16Zm10-10 4 4" /></svg>
             </button>
           }
-          <button type="button" class="delete-page" aria-label="Delete page" title="Delete page (recoverable for 72 hours)" (click)="deleteSelected()" [disabled]="deleting() || editBusy() || draft() !== null">
+          <button type="button" class="delete-page" aria-label="Delete page" aria-haspopup="dialog" title="Delete page (recoverable for 72 hours)" (click)="previewDelete(deleteDialog)" [disabled]="deleting() || editBusy() || draft() !== null">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5" /></svg>
           </button>
         }
@@ -334,7 +340,12 @@
     @else if (detail(); as item) {
       <div class="inspector-content"><div class="page-type"><span class="type-dot" [style.background]="typeColor(item.page.type)"></span>{{ item.page.type }}</div><h2>{{ inspectorTitle(item.page.title, item.page.slug) }}</h2><div class="slug">{{ item.page.slug }}</div>
         <div class="meta"><div><span>Source</span><strong>{{ item.page.sourceId }}</strong></div><div><span>Created (UTC)</span><strong>{{ item.page.createdAt ? (item.page.createdAt | date:'mediumDate':'UTC') : 'Unknown' }}</strong></div><div><span>Updated (UTC)</span><strong>{{ item.page.updatedAt ? (item.page.updatedAt | date:'mediumDate':'UTC') : 'Unknown' }}</strong></div></div>
-        <app-page-structure [target]="item.page" />
+        @if (item.deletedAt) {
+          <p role="status">In Trash · Read only · Deleted {{ item.deletedAt | date:'medium':'UTC' }} UTC</p>
+          @if (item.page.tags.length) { <p>Tags: {{ item.page.tags.join(', ') }}</p> }
+        } @else {
+          <app-page-structure [target]="item.page" />
+        }
         @if (draft() !== null) {
           <form class="page-editor" (ngSubmit)="saveEdit()">
             <label for="page-markdown">Page Markdown</label>
@@ -345,6 +356,9 @@
         } @else {
           <div class="section-heading">MEMORY</div><div class="memory-text">{{ item.page.content || 'No text content for this page.' }}</div>
         }
+        @if (item.deletedAt) {
+          @if (item.page.timeline) { <div class="section-heading">TIMELINE</div><div class="memory-text">{{ item.page.timeline }}</div> }
+        } @else {
         <div class="section-heading connections-heading">
           CONNECTIONS
           <button type="button" class="outline history-button" aria-label="Load connections" title="Load connections" [disabled]="connectionBusy() || (connectionFilter() === 'exact' && !connectionType().trim())" (click)="loadConnections(item.page)">
@@ -402,9 +416,41 @@
             </div>
           }
         }
+        }
       </div>
     } @else { <div class="empty-inspector"><div class="empty-symbol">✳</div><h2>Nothing selected</h2><p>Choose a page to see its memory, details, and connections.</p></div> }
   </aside>
+  <dialog #deleteDialog class="page-delete-dialog" aria-labelledby="page-delete-heading">
+    <h2 id="page-delete-heading">Move page to Trash?</h2>
+    @if (deleteTarget(); as target) {
+      <p><strong>{{ inspectorTitle(target.page.title, target.page.slug) }}</strong><br>{{ target.page.sourceId }}/{{ target.page.slug }}</p>
+    }
+    <p>Pages can be restored from Trash for 72 hours.</p>
+    @if (deletePreviewStatus() === 'loading') {
+      <p role="status">Checking descendants and their links…</p>
+    } @else if (deletePreviewStatus() === 'unavailable') {
+      <p role="status">Atlas could not verify the full list. You can still delete just this page.</p>
+    } @else if (deletePreview(); as preview) {
+      @if (preview.children.length) {
+        <p>The expanded deletion would move {{ preview.children.length + 1 }} pages to Trash: the selected page above and every page listed below. Branches with another parent are kept.</p>
+        <ol aria-label="All additional pages to move to Trash">
+          @for (page of preview.children; track page.slug) {
+            <li>{{ inspectorTitle(page.title, page.slug) }} <small>({{ page.source_id }}/{{ page.slug }}, depth {{ page.depth }})</small></li>
+          }
+        </ol>
+      } @else {
+        <p role="status">No eligible descendants or exclusively linked pages.</p>
+      }
+    }
+    @if (detail() !== deleteTarget()) { <p role="alert">The selected page changed. Cancel and reopen this dialog.</p> }
+    <div class="page-delete-actions">
+      <button type="button" class="outline" autofocus (click)="deleteDialog.close()">Cancel</button>
+      <button type="button" class="outline" [disabled]="detail() !== deleteTarget()" (click)="deleteSelected(deleteDialog, false)">Delete only this page</button>
+      @if (deletePreview()?.children?.length) {
+        <button type="button" class="delete-page" [disabled]="detail() !== deleteTarget()" (click)="deleteSelected(deleteDialog, true)">Delete this page and all listed pages</button>
+      }
+    </div>
+  </dialog>
   <app-authoring #authoring (changed)="authoringChanged($event)" />
-  <app-page-recovery #recovery (restored)="pageRestored()" />
+  <app-page-recovery #recovery (restored)="pageRestored($event)" (inspect)="inspectTrash($event)" />
 </div>

@@ -16,3 +16,18 @@ test('orbit changes depth and projection, zoom scales the apparent sphere',()=>{
   assert.notEqual(view(0,1)[0].x,view(1,1)[0].x);
   assert.ok(view(0,2)[0].r>view(0,1)[0].r);
 });
+
+test('pulls linked pages into compact clusters while allowing room for spheres', () => {
+  const pages = Array.from({ length: 60 }, (_, i) => ({ slug: `page/${i}`, sourceId: 'brain' }));
+  const links = pages.flatMap((page, i) => i % 10 ? [{ from: page.slug, to: pages[i - i % 10].slug }] : []);
+  const graph = { pages, links };
+  const compact = galaxyLayout(graph);
+  const spiral = galaxyLayout(graph, false);
+  const length = (nodes, [i, j]) => Math.hypot(nodes[i].x - nodes[j].x, nodes[i].y - nodes[j].y, nodes[i].z - nodes[j].z);
+  const total = ({ nodes, edges }) => edges.reduce((sum, edge) => sum + length(nodes, edge), 0);
+  assert.ok(total(compact) < total(spiral) / 3);
+  for (const [i, j] of compact.edges) {
+    assert.ok(length(compact.nodes, [i, j]) >= compact.nodes[i].radius + compact.nodes[j].radius);
+  }
+  assert.deepEqual(galaxyLayout({ pages: [...pages].reverse(), links: [...links].reverse() }).nodes.reverse(), compact.nodes);
+});

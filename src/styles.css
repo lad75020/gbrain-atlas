@@ -3,3 +3,28 @@
 [data-theme=light] .inspector .section-heading{color:#526b73}
 .inspector :is(.memory-text,app-page-structure p,.browser-item){font-size:11px;line-height:1.65;color:#b3c4c6}
 [data-theme=light] .inspector :is(.memory-text,app-page-structure p,.browser-item){color:#365760}
+
+.discovery-endpoints { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .4rem; margin-block-end: .25rem; }
+.page-delete-dialog { box-sizing: border-box; width: min(34rem, calc(100% - 2rem)); max-height: 85dvh; overflow: auto; overflow-wrap: anywhere; padding: 1.25rem; background: #182630; color: #e5efee; border: 1px solid #536b75; border-radius: 8px; }
+.page-delete-dialog::backdrop { background: #0009; }
+.page-delete-dialog h2 { margin-top: 0; }
+[data-theme=light] .page-delete-dialog { background: #f4faf8; color: #233f47; }
+.page-delete-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.page-delete-dialog .page-delete-actions button { min-height: 44px; height: auto; padding: .5rem .75rem; white-space: normal; }
+.discovery-candidates .discovery-endpoints button { height: auto; min-height: 36px; max-width: 100%; margin-top: 0; padding-block: .35rem; text-align: start; white-space: normal; }
+
+.shell[data-theme=light] :is(app-settings, app-authoring) {
+  color: #233f47;
+  --settings-text: #233f47;
+  --settings-surface: #f4faf8;
+  --settings-control: #fff;
+  --settings-border: #b8cfcc;
+  --settings-muted: #385862;
+  --settings-error: #8e2c20;
+}
+.shell[data-theme=light] app-authoring {
+  --authoring-panel: #eaf4f1;
+  --authoring-accent: #08785b;
+  --authoring-on-accent: #fff;
+  --authoring-scheme: light;
+}

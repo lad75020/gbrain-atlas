@@ -144,14 +144,25 @@ export class BrainApi {
   detail(slug: string, sourceId?: string) {
     return this.socket.call<Detail>('page.detail', sourceId === undefined ? { slug } : { slug, sourceId });
   }
+  trashDetail({ slug, sourceId, deletedAt }: TrashItem) {
+    return this.socket.call<Detail>('trash.detail', { slug, sourceId, deletedAt });
+  }
+  reviewTrash() {
+    return this.socket.call<import('./models').TrashReview>('trash.review', {}, undefined, 60_000);
+  }
   pageMarkdown({ slug, sourceId }: PageTarget, revision: string) {
     return this.socket.call<{ content: string }>('page.markdown', { slug, sourceId, revision }, undefined, 45_000);
   }
   savePageMarkdown({ slug, sourceId }: PageTarget, revision: string, content: string) {
     return this.socket.call<void>('page.markdown.save', undefined, { slug, sourceId, revision, content }, 120_000);
   }
-  deletePage(slug: string, sourceId: string, revision: string) {
-    return this.socket.call<void>('page.delete', undefined, { slug, sourceId, revision }, 120_000);
+  previewDelete(slug: string, sourceId: string, revision: string) {
+    return this.socket.call<{ children: { slug: string; source_id: string; title: string; depth: number }[]; confirmation: string }>(
+      'page.delete.preview', { slug, sourceId, revision }, undefined, 90_000);
+  }
+  deletePage(slug: string, sourceId: string, revision: string, confirmation?: string) {
+    return this.socket.call<{ deleted: PageTarget[]; state: 'deleted' | 'changed' | 'unverified' } | undefined>(
+      'page.delete', undefined, { slug, sourceId, revision, ...(confirmation && { confirmation }) }, confirmation ? 285_000 : 120_000);
   }
   search(q: string, mode: Exclude<SearchMode, 'literal'> = 'basic') {
     return this.socket.call<{ results: SearchResult[]; degraded?: boolean }>('search', mode === 'basic' ? { q } : { q, mode });

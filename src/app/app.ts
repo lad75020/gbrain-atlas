@@ -1,6 +1,6 @@
 import { Authoring } from './authoring';
 import { PageStructure } from './page-structure';
-import { ChangeDetectionStrategy, Component, computed, DestroyRef, inject, OnInit, signal, viewChild } from '@angular/core';
+import { afterNextRender, ChangeDetectionStrategy, Component, computed, DestroyRef, ElementRef, inject, Injector, OnInit, signal, viewChild } from '@angular/core';
 import { DatePipe, NgTemplateOutlet } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { Subscription } from 'rxjs';
@@ -15,7 +15,7 @@ import { arrangeHubOverview } from './hub-layout';
 import { historyTarget, recordPage, replayPage, type InspectorHistory } from './inspector-history';
 import { inspectorTitle } from './inspector-title';
 import { createNodeColors } from './node-colors';
-import type { ConnectionNode, DateField, Detail, DiscoveryScan, Graph, Link, LiteralCoverage, MalformedReport, PageTarget, RankedHubs, SearchMode, SearchResult, UpdateRange } from './models';
+import type { ConnectionNode, DateField, Detail, DiscoveryScan, Graph, Link, LiteralCoverage, MalformedReport, PageTarget, RankedHubs, SearchMode, SearchResult, TrashItem, UpdateRange } from './models';
 
 type ThemePreference = 'system' | 'dark' | 'light';
 const ATLAS_TABS = [
@@ -65,6 +65,8 @@ export class App implements OnInit {
   readonly activeTab = signal<AtlasTab>('hubs');
   readonly focusedTab = signal<AtlasTab>('hubs');
   private readonly recovery = viewChild.required(PageRecovery);
+  private readonly inspector = viewChild.required<ElementRef<HTMLElement>>('inspector');
+  private readonly injector = inject(Injector);
   private readonly graphPan = viewChild(GraphPan);
   readonly ranked = signal<RankedHubs | null>(null);
   readonly rankedError = signal('');
@@ -108,7 +110,7 @@ export class App implements OnInit {
   private readonly historyCurrentDeleted = signal(false);
   readonly historyError = signal('');
   private readonly historyBusy = computed(() => this.detailLoading() || this.editBusy() || this.deleting() || this.draft() !== null);
-  private readonly restoreHistoryCurrent = computed(() => !this.detail() && !this.historyCurrentDeleted());
+  private readonly restoreHistoryCurrent = computed(() => (!this.detail() || !!this.detail()?.deletedAt) && !this.historyCurrentDeleted());
   private readonly backTarget = computed(() => historyTarget(this.history(), -1, this.restoreHistoryCurrent()));
   private readonly forwardTarget = computed(() => historyTarget(this.history(), 1, false));
   readonly canGoBack = computed(() => !this.historyBusy() && !!this.backTarget());
@@ -288,7 +290,10 @@ export class App implements OnInit {
     this.startDate.set(''); this.endDate.set(''); this.clearSelection(); this.load();
   }
 
+  private trashSelection?: TrashItem;
+
   private clearSelection() {
+    this.trashSelection = undefined;
     this.clearConnections();
     this.detailRequest?.unsubscribe();
     this.resetEditor();
@@ -354,6 +359,31 @@ export class App implements OnInit {
     this.loadDetail(slug, sourceId, forReview);
   }
 
+  inspectTrash(item: TrashItem) {
+    if (this.editBusy() || this.deleting() || this.draft() !== null) return;
+    this.clearSelection();
+    this.trashSelection = item;
+    this.detailLoading.set(true);
+    this.detailRequest = this.api.trashDetail(item).subscribe({
+      next: detail => {
+        this.detail.set(detail); this.detailLoading.set(false);
+        afterNextRender(() => {
+          if (this.trashSelection !== item) return;
+          const pane = this.inspector().nativeElement;
+          // On stacked layouts, reveal the loaded content, not just the header.
+          if (pane.getBoundingClientRect().top > window.innerHeight / 2) {
+            pane.focus({ preventScroll: true });
+            pane.scrollIntoView({ block: 'start' });
+          }
+        }, { injector: this.injector });
+      },
+      error: response => {
+        this.detailLoading.set(false);
+        this.detailError.set(response.status === 404 ? 'This deletion is no longer available. Reload Trash.' : 'Could not load this deleted page.');
+      },
+    });
+  }
+
   navigateHistory(direction: -1 | 1) {
     if (this.historyBusy()) return;
     const target = direction === -1 ? this.backTarget() : this.forwardTarget();
@@ -367,6 +397,7 @@ export class App implements OnInit {
 
   private loadDetail(slug: string, sourceId: string | undefined, forReview: boolean, replayCursor?: number) {
     if (this.editBusy() || this.deleting()) return;
+    this.trashSelection = undefined;
     this.detailRequest?.unsubscribe();
     this.clearConnections();
     this.connectionMode.set('connected');
@@ -417,38 +448,72 @@ export class App implements OnInit {
     }
   }
 
-  pageRestored() {
+  pageRestored(target: PageTarget) {
+    if (this.trashSelection?.slug === target.slug && this.trashSelection.sourceId === target.sourceId) this.clearSelection();
     this.notice.set('Page restored to GBrain.');
     this.load();
     this.refreshSearch();
   }
 
-  deleteSelected() {
+  readonly deletePreview = signal<{ children: { slug: string; source_id: string; title: string; depth: number }[]; confirmation: string } | null>(null);
+  readonly deletePreviewStatus = signal<'loading' | 'ready' | 'unavailable'>('loading');
+  readonly deleteTarget = signal<Detail | null>(null);
+  private deletePreviewRequest?: Subscription;
+
+  previewDelete(dialog: HTMLDialogElement) {
+    const item = this.detail();
+    if (!item?.revision || this.detailLoading() || this.deleting() || this.editBusy() || this.draft() !== null || dialog.open) return;
+    this.deletePreviewRequest?.unsubscribe();
+    this.deleteTarget.set(item);
+    this.deletePreview.set(null);
+    this.deletePreviewStatus.set('loading');
+    dialog.showModal();
+    this.deletePreviewRequest = this.api.previewDelete(item.page.slug, item.page.sourceId, item.revision).subscribe({
+      next: preview => {
+        if (!dialog.open || this.detail() !== item) return;
+        this.deletePreview.set(preview);
+        this.deletePreviewStatus.set('ready');
+      },
+      error: () => { if (dialog.open && this.detail() === item) this.deletePreviewStatus.set('unavailable'); },
+    });
+  }
+
+  deleteSelected(dialog: HTMLDialogElement, includeLinked: boolean) {
     const item = this.detail();
     if (!item?.revision || this.detailLoading() || this.deleting() || this.editBusy() || this.draft() !== null || this.selected() !== item.page.slug) return;
-    const { slug, title, sourceId } = item.page;
-    if (!window.confirm(`Delete “${title}” from GBrain (source: ${sourceId})?\n\nThis removes the page from graph and search. GBrain allows recovery for 72 hours; this is not an immediate permanent purge.`)) return;
+    const { slug, sourceId } = item.page;
+    const preview = this.deletePreview();
+    if (!dialog.open || item !== this.deleteTarget() || (includeLinked && !preview?.children.length)) return;
+    dialog.close();
     this.deleting.set(true); this.deleteError.set(''); this.notice.set('');
-    this.api.deletePage(slug, sourceId, item.revision).subscribe({
-      next: () => {
+    this.api.deletePage(slug, sourceId, item.revision, includeLinked ? preview?.confirmation : undefined).subscribe({
+      next: result => {
+        const removed = result?.deleted ?? [{ slug, sourceId }];
+        const wasRemoved = (pageSlug: string, pageSource: string) => removed.some(page => page.slug === pageSlug && page.sourceId === pageSource);
         this.deleting.set(false);
-        this.historyCurrentDeleted.set(true);
-        if (this.selected() === slug) this.clearSelection();
+        if (wasRemoved(slug, sourceId)) {
+          this.historyCurrentDeleted.set(true);
+          if (this.selected() === slug) this.clearSelection();
+        }
         this.graphRequest?.unsubscribe(); this.linkRequest?.unsubscribe();
-        this.graph.update(graph => ({ ...graph, pages: graph.pages.filter(p => p.slug !== slug || p.sourceId !== sourceId), links: graph.links.filter(l => l.from !== slug && l.to !== slug) }));
+        this.graph.update(graph => ({ ...graph, pages: graph.pages.filter(p => !wasRemoved(p.slug, p.sourceId)), links: graph.links.filter(l => !removed.some(p => p.slug === l.from || p.slug === l.to)) }));
         this.searchResults.update(results => results?.filter(result =>
-          this.resultSlug(result) !== slug || (result.source_id && result.source_id !== sourceId),
+          !wasRemoved(this.resultSlug(result), result.source_id ?? sourceId),
         ) ?? null);
         this.refreshSearch();
         this.recovery().refreshTrash(this.activeTab() === 'trash');
-        this.notice.set('Page deleted from GBrain.');
+        if (result && result.state !== 'deleted') {
+          this.deleteError.set(`Deletion stopped. ${removed.length} moved to Trash and verified. Check Trash and refresh before retrying.`);
+        } else {
+          this.notice.set(result ? `${removed.length} pages moved to Trash.` : 'Page deleted from GBrain.');
+        }
         this.loading.set(false); this.loadingRemaining.set(false); this.linksLoading.set(false);
         this.load();
       },
       error: response => {
         this.deleting.set(false);
         this.deleteError.set(response.status === 409
-          ? 'The page changed. Reopen it before deleting.'
+          ? 'The page or its links changed or could not be verified. Open the delete preview again.'
           : 'Deletion could not be confirmed. Refresh before trying again.');
       },
     });
