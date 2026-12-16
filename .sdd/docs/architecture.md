@@ -2,7 +2,7 @@
 
 ## System Overview
 
-GBrain Atlas is a local graph explorer. An Angular browser application asks a loopback Express server for pages, relationships, page details, search results, and confirmed soft deletion. The server accesses GBrain through an existing Streamable HTTP MCP wrapper; the browser does not speak MCP. The application does not define a database of its own.
+GBrain Atlas is a local graph explorer. An Angular browser application asks a loopback Express server for pages, relationships, page details, search results, and confirmed soft deletion. The live graph uses a dedicated local GBrain MCP stdio pool; other reads use the selected transport. The browser does not speak MCP. The application does not define a database of its own.
 
 The graph renders the first batch of pages before the complete page set arrives. Page types are filtered by the server, and an individual page can be inspected without loading every connection. Sources: `server/index.mjs`, `server/graph.mjs`, `src/app/app.ts`.
 
@@ -14,7 +14,8 @@ flowchart LR
     UI --> API[BrainApi HTTP client]
     API --> Express[Loopback Express server]
     Express --> Adapter[MCP adapter]
-    Adapter --> GBrain[Loopback MCP wrapper with GBrain tools]
+    Adapter --> GraphPool[Live graph: local GBrain stdio pool]
+    Adapter --> GBrain[Other reads: selected HTTP wrapper or local stdio]
     GBrain --> Brain[Configured local GBrain brain]
     Express --> Static[Angular build assets]
 ```
@@ -29,14 +30,14 @@ flowchart LR
 | Browser framework | Angular 22 | Standalone UI, signals and HTTP client | `package.json:14-20`, `src/main.ts:1-6` |
 | Layout | `d3-force` | Fixed-iteration force-directed SVG positions | `package.json:22`, `src/app/app.ts:44-63` |
 | HTTP server | Express 5 | JSON API and static assets | `package.json:23`, `server/index.mjs:1-68` |
-| Integration | MCP JavaScript SDK 1.x | Streamable HTTP client to the GBrain MCP wrapper | `package.json:22`, `server/gbrain.mjs:1-32` |
+| Integration | MCP JavaScript SDK 1.x | Streamable HTTP and local stdio clients for GBrain | `server/gbrain.mjs`, `server/graph-stdio.mjs` |
 | Build and tests | Angular CLI, Node test runner | Frontend build and adapter tests | `package.json:4-10`, `angular.json:40-92` |
 
 ## Design Decisions
 
 - **Local HTTP boundary.** Express binds `127.0.0.1`, and the browser uses same-origin paths rather than connecting to GBrain. This keeps the application from intentionally listening on a public interface; there is no login or per-user authorization layer. Do not publish the port through a proxy. Sources: `server/index.mjs:66-68`, `src/app/brain-api.ts:8-10`, `README.md:19`.
 - **Limited mutation surface.** GET routes only read. `DELETE /api/page` is the only write: it checks the local same-origin request, verifies the page identity and revision, calls `gbrain_delete_page` without purge, then checks the exact tombstone. Sources: `server/index.mjs`, `server/gbrain.mjs`.
-- **Progressive graph loading.** The browser renders one page batch before requesting the full set. Once the pages are loaded, it streams relationship batches, with MCP concurrency bounded to 12, to update node sizes and positions. Only edges whose endpoints are in the requested graph are streamed. A disconnected request stops scheduling more batches and link lookups. Sources: `server/index.mjs`, `server/graph.mjs`, `src/app/app.ts`.
+- **Progressive graph loading.** The browser renders page batches as they arrive, then receives relationship batches. All live graph requests share a pool of up to 16 local GBrain stdio workers, started on demand. Graph requests never fall back to HTTP. Only edges whose endpoints are in the requested graph are streamed. A disconnected request stops scheduling more work. Sources: `server/index.mjs`, `server/graph.mjs`, `server/graph-stdio.mjs`, `src/app/app.ts`.
 - **Plain-text memory display and browser security headers.** Angular interpolation renders memory content as text; the server sends a CSP, `nosniff`, `no-referrer`, and `no-store`. These measures do not replace access control if the service is exposed beyond localhost. Sources: `src/app/app.html:72-77`, `server/index.mjs:7-14`.
 
 No design records or documented alternatives were found; the rationale above is inferred from the implementation and README, not a recorded trade-off analysis.

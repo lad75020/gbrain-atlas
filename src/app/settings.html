@@ -12,6 +12,7 @@
       <legend>Atlas transport</legend>
       <label><input type="radio" name="transport" value="http" [ngModel]="transportDraft()" (ngModelChange)="transportDraft.set($event)" /> HTTP · MCP wrapper</label>
       <label><input type="radio" name="transport" value="stdio" [ngModel]="transportDraft()" (ngModelChange)="transportDraft.set($event)" /> Stdio · local GBrain CLI</label>
+      <p>The live canvas and link retries always read from the local GBrain CLI. This selection applies to ranked hubs, the inspector, search, and health. The canvas may show different data from the HTTP wrapper.</p>
       <p>Atlas write actions require HTTP. Atlas has no verified deployment match for page deletion, maintenance, or model changes.</p>
       <button type="submit" [disabled]="transportDraft() === transport()">
         {{ saving() === 'transport' ? 'Checking connection…' : 'Save transport' }}

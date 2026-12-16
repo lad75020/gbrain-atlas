@@ -1,6 +1,6 @@
 # GBrain Atlas
 
-A local Angular 22 graph explorer. The Node.js backend connects to GBrain through Streamable HTTP or the local MCP stdio process. The browser only connects to Atlas.
+A local Angular 22 graph explorer. The Node.js backend uses local MCP stdio for the live canvas and the selected GBrain transport for the rest of Atlas. The browser only connects to Atlas.
 
 ## Requirements
 
@@ -21,6 +21,7 @@ Open **http://127.0.0.1:4318/**. The backend binds only to `127.0.0.1`; do not e
 ## Settings
 
 - Use the Settings gear to choose **HTTP · MCP wrapper** or **Stdio · local GBrain CLI**, then select **Save transport**. HTTP defaults to `http://127.0.0.1:4320/mcp` and honors `GBRAIN_MCP_URL`. Stdio starts the fixed `/Users/laurent/.bun/bin/gbrain serve` command through the installed MCP SDK. Atlas probes the target with `get_stats` before applying and saving the selection.
+- The live canvas, its stream, and link retries share a lazy pool of up to 16 local GBrain MCP stdio workers. They use read tools and stay on stdio even when the HTTP wrapper is offline. Ranked hubs, the inspector, search, extraction, health, and settings retain their existing transport rules. The canvas reads the local CLI's GBrain, so its data can differ from the HTTP wrapper's data.
 - Atlas stores the transport choice in `~/.config/gbrain-atlas/settings.json` with private file permissions and atomic replacement. Set `ATLAS_SETTINGS_PATH` to an absolute path outside the Atlas worktree to override it. Use a private directory owned by the Atlas user.
 - Page deletion, atom extraction, stale-page repair and main model changes are blocked in stdio mode. A successful stats probe verifies connectivity only. Atlas has no verified deployment match between the wrapper and native GBrain. Atlas disables optional startup and idle sweeps and delegated sync for its stdio child. The installed GBrain CLI still controls its own initialization and routine bookkeeping, including pending schema migrations and retrieval metadata.
 - **GBrain main model** shows the local CLI's effective `models.default` value. To enable **Save main model**, set `ATLAS_NOUS_MODEL_WRITES=1` in the Atlas server environment only after verifying that the default trusted HTTP wrapper and fixed local CLI target the same intended brain and that its existing `litellm:openai/` route uses the intended Nous proxy. The allowlist contains `litellm:openai/gpt-6-luna` and `litellm:openai/gpt-6.1-sol`, two historically observed local routes. Current availability is unverified. Atlas uses `gbrain config set models.default` for changes and reports success after exact `gbrain config get models.default` readback. Provider and fallback configuration are outside this control.

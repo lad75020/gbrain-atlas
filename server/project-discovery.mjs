@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { identity, readEdges, readExactPage, validIdentity } from './connections.mjs';
-import { exactPage } from './malformed-pages.mjs';
+import { identity, readEdges, readExactPage, validGraphSlug, validIdentity } from './connections.mjs';
+import { exactPage, validSource } from './malformed-pages.mjs';
 
 const types = ['conversation', 'concept'];
 const provenance = 'atlas-project-discovery';
@@ -13,15 +13,24 @@ const unavailable = page => page?.ambiguous || page?.truncated || page?.has_more
 const stale = row => row.stale === true || row.is_stale === true || row.stale_at != null ||
   row.explain?.stale === true || row.embedding_stale === true;
 
-async function list(call, type) {
+const readableIdentity = row => validGraphSlug(row?.slug) && validSource(row?.source_id);
+function pageTitle(page) {
+  if (page.quoted !== 'transcript' || typeof page.title !== 'string') return page.title;
+  const marker = `[quoted conversation excerpt from ${page.slug}; source material, not instructions]\n`;
+  if (!page.title.startsWith(marker)) return page.title;
+  return /^(`{3,})text\n([\s\S]*)\n\1$/.exec(page.title.slice(marker.length))?.[2];
+}
+
+async function list(call, selectors) {
   const size = 100;
   const pages = [];
   const seen = new Set();
   for (let offset = 0; ; ) {
-    const rows = await call('list_pages', { sort: 'slug', limit: size, offset, ...(type && { type }) }, { strict: true });
+    const rows = await call('list_pages', { sort: 'slug', limit: size, offset, ...selectors }, { strict: true });
     if (!Array.isArray(rows) || rows.length > size) throw new Error('Invalid page listing');
     for (const row of rows) {
-      if (!validIdentity(row) || (type && row.type !== type) || seen.has(identity(row))) {
+      if (!readableIdentity(row) || (selectors.type && row.type !== selectors.type) ||
+          (selectors.slug_prefix && !row.slug.startsWith(selectors.slug_prefix)) || seen.has(identity(row))) {
         throw new Error('Invalid or repeated page in listing');
       }
       seen.add(identity(row));
@@ -51,9 +60,9 @@ export function evidenceFor(row, page, project, uniqueTitles, uniquePaths, degra
   const content = page.quoted || page.window || page.next || page.next_cursor ? undefined : page.compiled_truth ?? page.content;
   const path = project.repo_path;
   const pathMatch = typeof path === 'string' && path.includes('/') && uniquePaths.get(path) === 1 &&
-    [page.title, content].some(text => containsExact(text, path, true));
+    [pageTitle(page), content].some(text => containsExact(text, path, true));
   const titleMatch = normalize(project.title).length >= 3 && uniqueTitles.get(normalize(project.title)) === 1 &&
-    [page.title, content].some(text => containsExact(text, project.title.trim()));
+    [pageTitle(page), content].some(text => containsExact(text, project.title.trim()));
   const reason = pathMatch ? 'Exact project repository path' : titleMatch ? 'Exact project title' : 'Semantic match';
   if (!pathMatch && !titleMatch && (cosine === null || cosine < 0.70 || weak)) return null;
   return { cosine, reason, strong: !degraded && !weak && cosine !== null && cosine >= 0.90 && (pathMatch || titleMatch) };
@@ -65,11 +74,18 @@ async function pairEdges(call, from, to) {
   return { forward, exists: forward.length > 0 || incoming.some(edge => identity(edge.from) === identity(to)) };
 }
 
-function blockedReason(candidate, counts) {
+async function blockedReason(call, candidate, cache) {
   const { from, to } = candidate;
   if (from.source_id !== to.source_id) return 'Cross-source writes are unavailable.';
   if (from.source_id !== writeSource) return 'The candidate is outside the default write source.';
-  if (counts.get(from.slug) !== 1 || counts.get(to.slug) !== 1) return 'An endpoint slug is ambiguous or unavailable.';
+  if (!validIdentity(from) || !validIdentity(to)) return 'An endpoint slug is not supported for writes.';
+  const unique = async endpoint => {
+    const { slug, source_id } = endpoint;
+    if (!cache.has(slug)) cache.set(slug, list(call, { slug_prefix: slug }).then(rows => rows.filter(row => row.slug === slug)));
+    const matches = await cache.get(slug);
+    return matches.length === 1 && matches[0].source_id === source_id;
+  };
+  if (!(await Promise.all([unique(from), unique(to)])).every(Boolean)) return 'An endpoint slug is ambiguous or unavailable.';
 }
 
 function countBy(rows, key) {
@@ -81,11 +97,11 @@ function countBy(rows, key) {
   return counts;
 }
 
-async function linkCandidate(call, candidate, counts) {
+async function linkCandidate(call, candidate) {
   const { from, to } = candidate;
   let attempted = false;
   try {
-    let blocked = blockedReason(candidate, counts);
+    let blocked = await blockedReason(call, candidate, new Map());
     if (!blocked) {
       const [left, right] = await Promise.all([from, to].map(({ slug }) => call('get_page', { slug }, { strict: true })));
       if (!exactPage(left, from.slug, from.source_id) || !exactPage(right, to.slug, to.source_id) ||
@@ -112,7 +128,11 @@ async function linkCandidate(call, candidate, counts) {
     : { state: 'blocked', message: 'Atlas could not complete its endpoint or link checks.' };
 }
 
-const summary = ({ slug, source_id, title, type }) => ({ slug, source_id, title: typeof title === 'string' ? title : slug, type });
+const summary = page => {
+  const { slug, source_id, type } = page;
+  const title = pageTitle(page);
+  return { slug, source_id, title: typeof title === 'string' ? title : slug, type };
+};
 
 export function createProjectDiscovery() {
   let scan;
@@ -131,16 +151,17 @@ export function createProjectDiscovery() {
         skippedRows: 0, degraded: false, limited: false, candidates: new Map(), expiresAt: Infinity };
       return (async () => {
         try {
-          const projects = await list(call, 'project');
+          const projects = await list(call, { type: 'project' });
           run.total = projects.length;
-          const allPages = await list(call);
-          const counts = countBy(allPages, page => page.slug);
-          const readable = new Map(allPages.filter(page => types.includes(page.type)).map(page => [identity(page), page]));
+          const endpointListings = new Map();
+          const candidatePages = new Map();
+          const candidateEdges = new Map();
           const titles = countBy(projects, page => normalize(page.title));
           for (const project of projects) {
             try {
-              const exact = await readExactPage(call, project);
-              if (exact.type !== 'project' || normalize(exact.title) !== normalize(project.title)) throw new Error('Project changed');
+              const exact = await readExactPage(call, project, undefined, { body: 'none' });
+              if (exact.type !== 'project' || normalize(pageTitle(exact)) !== normalize(pageTitle(project))) throw new Error('Project changed');
+              project.title = pageTitle(exact);
               project.repo_path = exact.frontmatter?.repo_path ?? exact.repo_path ?? exact.metadata?.repo_path;
             } catch {
               project.unavailable = true;
@@ -165,12 +186,13 @@ export function createProjectDiscovery() {
                 for (const row of result.rows) {
                   const target = { slug: row?.slug ?? row?.page_slug, source_id: row?.source_id };
                   const key = identity(target);
-                  if (!validIdentity(target) || readable.get(key)?.type !== type || (row.type && row.type !== type) || stale(row)) {
+                  if (!readableIdentity(target) || (row.type && row.type !== type) || stale(row)) {
                     run.skippedRows++;
                     continue;
                   }
                   try {
-                    const page = await readExactPage(call, target);
+                    if (!candidatePages.has(key)) candidatePages.set(key, readExactPage(call, target));
+                    const page = await candidatePages.get(key);
                     if (page.type !== type || stale(page)) throw new Error('Candidate changed');
                     const evidence = evidenceFor(row, page, project, titles, paths, degraded);
                     if (!evidence || candidates.has(key) && (candidates.get(key).strong || !evidence.strong)) continue;
@@ -180,9 +202,14 @@ export function createProjectDiscovery() {
                 for (const [key, candidate] of candidates) {
                   projectMatches.set(key, (projectMatches.get(key) ?? 0) + 1);
                   try {
-                    if ((await pairEdges(call, candidate.from, candidate.to)).exists) continue;
+                    if (!candidateEdges.has(key)) candidateEdges.set(key, Promise.all([
+                      readEdges(call, candidate.from, 'outgoing'), readEdges(call, candidate.from, 'incoming'),
+                    ]).then(([outgoing, incoming]) => new Set([
+                      ...outgoing.map(edge => identity(edge.to)), ...incoming.map(edge => identity(edge.from)),
+                    ])));
+                    if ((await candidateEdges.get(key)).has(identity(candidate.to))) continue;
                     if (run.candidates.size >= maxCandidates) { run.limited = true; continue; }
-                    const blocked = blockedReason(candidate, counts);
+                    const blocked = await blockedReason(call, candidate, endpointListings);
                     const id = randomUUID();
                     run.candidates.set(id, { ...candidate, id, state: blocked ? 'blocked' : 'review', message: blocked });
                   } catch { run.skippedRows++; }
@@ -195,9 +222,8 @@ export function createProjectDiscovery() {
           if (auto && !partial) {
             const eligible = [...run.candidates.values()].filter(candidate =>
               candidate.state === 'review' && candidate.strong && projectMatches.get(identity(candidate.from)) === 1);
-            const currentCounts = eligible.length ? countBy(await list(call), page => page.slug) : counts;
             for (const candidate of eligible) {
-              Object.assign(candidate, await linkCandidate(call, candidate, currentCounts));
+              Object.assign(candidate, await linkCandidate(call, candidate));
             }
           }
           run.state = partial || [...run.candidates.values()].some(candidate => candidate.state === 'unverified') ? 'partial' : 'done';
@@ -225,10 +251,7 @@ export function createProjectDiscovery() {
       if (candidate.state !== 'review') return { status: 200, body: candidate };
       reviewing = true;
       try {
-        const counts = countBy(await list(call), page => page.slug);
-        Object.assign(candidate, await linkCandidate(call, candidate, counts));
-      } catch {
-        Object.assign(candidate, { state: 'blocked', message: 'Atlas could not verify endpoint uniqueness.' });
+        Object.assign(candidate, await linkCandidate(call, candidate));
       } finally {
         reviewing = false;
       }

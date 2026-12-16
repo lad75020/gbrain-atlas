@@ -64,6 +64,9 @@ async function setup(t) {
         gbrain_get_stats: httpHealthy ? { page_count: 2 } : { error: 'private fixture failure' },
         gbrain_get_brain_identity: { engine: 'postgres' },
         gbrain_list_pages: [{ slug: 'http/page' }],
+        gbrain_get_page: { slug: 'http/page', source_id: 'brain', revision: 'http-r1' },
+        gbrain_get_links: [],
+        gbrain_get_backlinks: [],
       })[params.name] ?? {};
       result = { content: [{ type: 'text', text: JSON.stringify(value) }] };
     }
@@ -93,9 +96,11 @@ async function setup(t) {
       import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
       import { appendFile, readFile, writeFile, access } from 'node:fs/promises';
       import { startAtlas } from './server/index.mjs';
+      const native = () => new StdioClientTransport({ command: process.execPath, args: [${JSON.stringify(native)}] });
       startAtlas({
         ${trusted ? 'trustedOperationsMcpUrl: process.env.GBRAIN_MCP_URL,' : ''}
-        stdio: () => new StdioClientTransport({ command: process.execPath, args: [${JSON.stringify(native)}] }),
+        stdio: native,
+        graphStdio: native,
         async executeModel(args) {
           await appendFile(${JSON.stringify(modelLog)}, JSON.stringify(args) + '\\n');
           if (JSON.stringify(args) === JSON.stringify(${JSON.stringify(get)})) {
@@ -121,6 +126,7 @@ async function setup(t) {
     const base = chunk.toString().match(/http:\/\/127\.0\.0\.1:[1-9]\d*/)?.[0];
     assert.ok(base);
     return {
+      fetch: path => fetch(base + path),
       get: async path => {
         const response = await fetch(base + path);
         assert.equal(response.status, 200);
@@ -142,6 +148,7 @@ async function setup(t) {
   return {
     start, settingsPath, badStats, graphGate, mismatch, config, wrapperCalls, get,
     failHttp: () => { httpHealthy = false; },
+    stopHttp: () => new Promise(resolve => wrapper.close(resolve)),
     nativeCalls: () => lines(nativeLog), modelCalls: () => lines(modelLog),
   };
 }
@@ -149,7 +156,7 @@ async function setup(t) {
 const transport = '/api/settings/transport';
 const model = '/api/settings/model';
 
-test('Atlas preflights both transports, persists only success, and pins graph work to its original client', { timeout: 20000 }, async t => {
+test('Atlas preflights both transports, persists only success while graph work continues across a switch', { timeout: 20000 }, async t => {
   const f = await setup(t);
   const a = await f.start();
   assert.deepEqual(await a.get(transport), { transport: 'http' });
@@ -192,7 +199,6 @@ test('Atlas preflights both transports, persists only success, and pins graph wo
     await delay(15);
   }
   assert.equal((await b.write(transport, { transport: 'http' })).status, 200);
-  assert.equal((await b.get('/api/graph')).pages[0].slug, 'http/page');
   assert.equal((await b.get('/api/health/operations')).engine.message, 'PostgreSQL connection confirmed.');
   await rm(f.graphGate);
   const graph = await runningGraph;
@@ -211,6 +217,43 @@ test('Atlas preflights both transports, persists only success, and pins graph wo
   f.failHttp();
   assert.equal((await b.write(transport, { transport: 'http' })).status, 502);
   assert.deepEqual(JSON.parse(await readFile(f.settingsPath, 'utf8')), { transport: 'stdio' });
+});
+
+test('all canvas routes use stdio with HTTP selected and with the wrapper offline', { timeout: 15000 }, async t => {
+  const f = await setup(t);
+  const a = await f.start();
+  assert.deepEqual(await a.get(transport), { transport: 'http' });
+  assert.equal((await a.get('/api/page?slug=http/page')).revision, 'http-r1');
+  assert.deepEqual(await f.nativeCalls(), []);
+  const inspectorCalls = [...f.wrapperCalls];
+  assert.deepEqual([...inspectorCalls].sort(), ['gbrain_get_backlinks', 'gbrain_get_links', 'gbrain_get_page']);
+
+  async function checkCanvas() {
+    const [graph, stream, retry] = await Promise.all([
+      a.get('/api/graph?showLinks=true'),
+      a.fetch('/api/graph/stream'),
+      a.fetch('/api/graph/links'),
+    ]);
+    assert.deepEqual(graph.pages.map(page => page.slug), ['native/page']);
+    assert.equal(graph.linkErrors, 0);
+    for (const response of [stream, retry]) assert.equal(response.status, 200);
+    const streamed = await stream.text();
+    assert.match(streamed, /event: pages\ndata: .*native\/page/);
+    assert.match(streamed, /event: done/);
+    const retried = await retry.text();
+    assert.match(retried, /event: batch\ndata: .*"linkErrors":0/);
+    assert.match(retried, /event: done/);
+  }
+  await checkCanvas();
+  assert.deepEqual(f.wrapperCalls, inspectorCalls);
+  await f.stopHttp();
+  await checkCanvas();
+  assert.deepEqual(await a.get(transport), { transport: 'http' });
+  assert.equal((await a.fetch('/api/page?slug=http/page')).status, 502);
+  const nativeCalls = await f.nativeCalls();
+  assert.equal(nativeCalls.filter(name => name === 'list_pages').length, 6);
+  assert.equal(nativeCalls.filter(name => name === 'get_links').length, 6);
+  assert.ok(nativeCalls.every(name => name === 'list_pages' || name === 'get_links'));
 });
 
 test('Atlas performs only the allowlisted model CLI operations and requires exact readback', { timeout: 15000 }, async t => {

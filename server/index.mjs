@@ -4,6 +4,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
 import { createGBrainClient, asPage, asLink, configuredMcpUrl, defaultMcpUrl } from './gbrain.mjs';
 import { loadAllPages, loadAllLinks, parseDateRange } from './graph.mjs';
+import { createGraphStdioPool } from './graph-stdio.mjs';
 import { createSettings } from './settings.mjs';
 import { createAtomDrain } from './atom-drain.mjs';
 import { createDrainInterlock } from './drain-health.mjs';
@@ -31,7 +32,18 @@ function route(fn) {
   return (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
 }
 
-let settings;
+let settings, graph;
+const graphRoute = fn => route(async (req, res) => {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  res.once('close', abort);
+  try {
+    await fn(req, res, graph.call, AbortSignal.any([controller.signal, graph.signal]));
+  } finally {
+    res.off('close', abort);
+    abort();
+  }
+});
 const brainRoute = fn => route((req, res) => settings.readBrain(brain => fn(req, res, brain)));
 const httpWrite = fn => route((req, res) => settings.writeHttp(
   () => fn(req, res),
@@ -47,7 +59,7 @@ app.get('/api/health/operations', brainRoute(async (_req, res, { health }) => {
   res.json(await health());
 }));
 
-app.get('/api/graph', brainRoute(async (req, res, { call }) => {
+app.get('/api/graph', graphRoute(async (req, res, call, signal) => {
   const type = req.query.type;
   if (type !== undefined && (typeof type !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(type))) return res.status(400).json({ error: 'Invalid type' });
   const showLinks = req.query.showLinks;
@@ -56,9 +68,6 @@ app.get('/api/graph', brainRoute(async (req, res, { call }) => {
   if (preview !== undefined && preview !== 'true' && preview !== 'false') return res.status(400).json({ error: 'Invalid preview' });
   const range = parseDateRange(req.query.start, req.query.end, req.query.dateField);
   if (!range) return res.status(400).json({ error: 'Invalid date range or date field' });
-  const controller = new AbortController();
-  res.once('close', () => { if (!res.writableFinished) controller.abort(); });
-  const { signal } = controller;
   const pagesDone = atlasPerformance.stage('pages');
   const pages = await loadAllPages(call, type, { preview: preview === 'true', signal, range });
   pagesDone();
@@ -354,15 +363,12 @@ app.delete('/api/page', requireLocalWrite, express.json({ limit: '4kb' }), httpW
   res.sendStatus(204);
 }));
 
-app.get(['/api/graph/links', '/api/graph/stream'], brainRoute(async (req, res, { call }) => {
+app.get(['/api/graph/links', '/api/graph/stream'], graphRoute(async (req, res, call, signal) => {
   const includePages = req.path === '/api/graph/stream';
   const type = req.query.type;
   if (type !== undefined && (typeof type !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(type))) return res.status(400).json({ error: 'Invalid type' });
   const range = parseDateRange(req.query.start, req.query.end, req.query.dateField);
   if (!range) return res.status(400).json({ error: 'Invalid date range or date field' });
-  const controller = new AbortController();
-  res.once('close', () => { if (!res.writableFinished) controller.abort(); });
-  const { signal } = controller;
   res.set({ 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store, no-transform' });
   res.flushHeaders();
   const send = (event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
@@ -408,7 +414,8 @@ app.use((error, _req, res, _next) => {
   res.status(502).json({ error: 'GBrain request failed. Check that the local GBrain MCP service is available.' });
 });
 
-export function startAtlas({ trustedOperationsMcpUrl = defaultMcpUrl, stdio, executeModel } = {}) {
+export function startAtlas({ trustedOperationsMcpUrl = defaultMcpUrl, stdio, graphStdio, executeModel } = {}) {
+  graph = createGraphStdioPool(graphStdio);
   discovery = createProjectDiscovery();
   const url = configuredMcpUrl();
   const trustedMcp = /^http:\/\/127\.0\.0\.1:\d{1,5}\/mcp$/.test(trustedOperationsMcpUrl) &&
@@ -438,11 +445,11 @@ export function startAtlas({ trustedOperationsMcpUrl = defaultMcpUrl, stdio, exe
   const port = Number(process.env.PORT || 4318);
   const server = app.listen(port, host, () => console.log(`GBrain Atlas: http://${host}:${server.address().port}`));
   let stopping = false;
-  for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => {
+  for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => {
     if (stopping) return;
     stopping = true;
     server.close();
-    Promise.all([atomDrain.stop(), stalePageRepair.stop()]).then(settings.close).finally(() => process.exit(0));
+    Promise.allSettled([graph.close(), atomDrain.stop(), stalePageRepair.stop()]).then(settings.close).finally(() => process.exit(0));
   });
 }
 

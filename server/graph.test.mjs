@@ -102,3 +102,20 @@ test('publishes the first relationship batch before reading the rest of the grap
   assert.deepEqual(delivered.flatMap(batch => batch.links), result.links);
   assert.equal(result.linkErrors, 1);
 });
+
+test('creation timestamp and link lookups each fan out to sixteen', async () => {
+  const pages = Array.from({ length: 32 }, (_, index) => ({ slug: `page/${index}`, source_id: 'brain' }));
+  const counts = { get_page: 0, get_links: 0 };
+  const peaks = { ...counts };
+  const call = async (name, args) => {
+    if (name === 'list_pages') return pages;
+    peaks[name] = Math.max(peaks[name], ++counts[name]);
+    await Promise.resolve();
+    counts[name]--;
+    return name === 'get_links' ? [] : { ...pages.find(page => page.slug === args.slug), created_at: '2026-03-01T00:00:00Z' };
+  };
+  const found = await loadAllPages(call, undefined, { range: parseDateRange('2026-03-01', '2026-03-01', 'created') });
+  assert.equal(found.length, 32);
+  await loadAllLinks(call, found);
+  assert.deepEqual(peaks, { get_page: 16, get_links: 16 });
+});

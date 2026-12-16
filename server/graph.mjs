@@ -1,4 +1,5 @@
 import { asLink, mapLimited } from './gbrain.mjs';
+import { graphConcurrency } from './graph-stdio.mjs';
 
 const batchSize = 100;
 const createdByClient = new WeakMap();
@@ -58,7 +59,7 @@ export async function loadAllPages(call, type, { preview = false, signal, range 
     }, { signal });
     signal?.throwIfAborted();
     if (!Array.isArray(batch)) throw new Error('GBrain did not return a page listing');
-    const creationTimes = byCreation ? await mapLimited(batch, 12, page => creationTime(call, page, signal, cache)) : [];
+    const creationTimes = byCreation ? await mapLimited(batch, graphConcurrency, page => creationTime(call, page, signal, cache)) : [];
     const matching = bounded
       ? batch.filter((page, index) => matches(byCreation ? creationTimes[index] : Date.parse(page.updated_at)))
       : batch;
@@ -82,7 +83,7 @@ export async function loadAllLinks(call, pages, { signal, onBatch } = {}) {
   const links = [];
   const windowSize = onBatch ? batchSize : Math.max(1, pages.length);
   for (let offset = 0; offset < pages.length; offset += windowSize) {
-    const batch = await mapLimited(pages.slice(offset, offset + windowSize), 12, async page => {
+    const batch = await mapLimited(pages.slice(offset, offset + windowSize), graphConcurrency, async page => {
       signal?.throwIfAborted();
       try { return (await call('get_links', { slug: page.slug }, { signal })).map(asLink); }
       catch { linkErrors++; return []; }

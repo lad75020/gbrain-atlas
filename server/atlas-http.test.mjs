@@ -13,6 +13,7 @@ const later = { ...sample, slug: 'fixture/later', title: 'Later fixture', create
 // The standalone mode also gives browser tests a disposable backend using the real Atlas server.
 async function startFixture({ operations = {}, budget = '2', drain = {}, repair = {}, extraPages = [] } = {}) {
   const calls = [];
+  const graphCalls = [];
   const directory = await mkdtemp(join(tmpdir(), 'atlas-fixture-'));
   const cli = join(directory, 'fake-gbrain.mjs');
   const hermes = join(directory, 'fake-hermes.mjs');
@@ -94,18 +95,15 @@ process.exitCode = ${repair.exitCode ?? 0};
     return rows;
   }
   let deleted = false;
-  const mock = createServer(async (req, res) => {
-    if (req.method !== 'POST' || req.url !== '/mcp') return res.writeHead(405).end();
-    let body = '';
-    for await (const chunk of req) body += chunk;
-    const { id, method, params } = JSON.parse(body);
-    if (method === 'notifications/initialized') return res.writeHead(202).end();
+  async function respond({ id, method, params }, graph = false) {
+    if (id === undefined) return;
     let result;
     if (method === 'initialize') {
       result = { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } };
     } else if (method === 'tools/call') {
       const args = params.arguments;
-      calls.push(params);
+      (graph ? graphCalls : calls).push(params);
+      if (graph) params = { ...params, name: `gbrain_${params.name}` };
       let value;
       if (Object.hasOwn(operations, params.name)) {
         if (params.name === 'gbrain_run_doctor') await gate.autoBacklog;
@@ -113,8 +111,7 @@ process.exitCode = ${repair.exitCode ?? 0};
         value = operations[params.name];
         if (typeof value === 'function') value = value(args);
         if (value === 'denied') {
-          res.writeHead(200, { 'Content-Type': 'application/json' });
-          return res.end(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32601, message: 'private upstream error' } }));
+          return { jsonrpc: '2.0', id, error: { code: -32601, message: 'private upstream error' } };
         }
       } else switch (params.name) {
         case 'gbrain_get_brain_identity': value = { engine: 'postgres' }; break;
@@ -178,8 +175,17 @@ process.exitCode = ${repair.exitCode ?? 0};
       }
       result = value?.fixtureEnvelope ?? { content: [{ type: 'text', text: JSON.stringify(value) }] };
     }
+    return { jsonrpc: '2.0', id, result };
+  }
+
+  const mock = createServer(async (req, res) => {
+    if (req.method !== 'POST' || req.url !== '/mcp') return res.writeHead(405).end();
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const response = await respond(JSON.parse(body));
+    if (!response) return res.writeHead(202).end();
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ jsonrpc: '2.0', id, result }));
+    res.end(JSON.stringify(response));
   });
   try {
     mock.listen(0, '127.0.0.1');
@@ -189,15 +195,35 @@ process.exitCode = ${repair.exitCode ?? 0};
     throw error;
   }
   const app = spawn(process.execPath, ['--input-type=module', '-e',
-    `const atlas = await import('./server/index.mjs');
-     atlas.startAtlas(${drain.trusted === false || repair.trusted === false ? '' : '{ trustedOperationsMcpUrl: process.env.GBRAIN_MCP_URL }'});`], {
+    `import { startAtlas } from './server/index.mjs';
+     import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+     const peers = new Map();
+     let nextPeer = 0;
+     process.on('message', ({ peer, response }) => peers.get(peer)?.send(response));
+     startAtlas({
+       ${drain.trusted === false || repair.trusted === false ? '' : 'trustedOperationsMcpUrl: process.env.GBRAIN_MCP_URL,'}
+       graphStdio() {
+         const [client, server] = InMemoryTransport.createLinkedPair();
+         const peer = nextPeer++;
+         peers.set(peer, server);
+         server.onmessage = request => {
+           if (request.id !== undefined) process.send({ peer, request });
+         };
+         server.onclose = () => peers.delete(peer);
+         return client;
+       },
+     });`], {
     env: { PATH: process.env.PATH, PORT: '0', ATLAS_DRAIN_DAILY_USD: budget, ATLAS_SETTINGS_PATH: join(directory, 'settings.json'),
       GBRAIN_MCP_URL: `http://127.0.0.1:${mock.address().port}/mcp`,
       ...(drain.enabled === false ? {} : { ATLAS_GBRAIN_CLI: cli }),
       ...(drain.source ? { ATLAS_DRAIN_SOURCE_ID: drain.source } : {}),
       ...(repair.enabled === false ? {} : { ATLAS_HERMES_CLI: hermes }),
     },
-    stdio: ['ignore', 'pipe', 'inherit'],
+    stdio: ['ignore', 'pipe', 'inherit', 'ipc'],
+  });
+  app.on('message', async ({ peer, request }) => {
+    const response = await respond(request, true);
+    if (app.connected) app.send({ peer, response }, () => {});
   });
   const stopApp = async () => {
     if (app.exitCode === null && app.signalCode === null) {
@@ -217,7 +243,7 @@ process.exitCode = ${repair.exitCode ?? 0};
     const base = chunk.toString().match(/http:\/\/127\.0\.0\.1:[1-9]\d*/)?.[0];
     assert.ok(base);
     return {
-      base, calls, stop, stopApp, submittedArgs, repairArgs, release,
+      base, calls, graphCalls, stop, stopApp, submittedArgs, repairArgs, release,
       linkArgs: () => readJson(linkReceipt),
       setManualJob: (status, result) => { manualJob = { ...job, status, result }; },
       hideManualJob: () => { manualVisible = false; },
@@ -378,7 +404,8 @@ if (process.argv.some(arg => ['--serve-fixture', '--serve-ring-fixture', '--serv
     };
     let degraded = false;
     const fixture = await startFixture({ operations: {
-      gbrain_list_pages: args => pages.filter(row => !args.type || row.type === args.type).slice(args.offset, args.offset + args.limit),
+      gbrain_list_pages: args => pages.filter(row => (!args.type || row.type === args.type) &&
+        (!args.slug_prefix || row.slug.startsWith(args.slug_prefix))).slice(args.offset, args.offset + args.limit),
       gbrain_get_page: args => pages.find(row => row.slug === args.slug && (!args.source_id || row.source_id === args.source_id)) ?? { error: 'page_not_found' },
       gbrain_get_backlinks: args => links(args, 'to'),
       gbrain_get_links: args => links(args, 'from'),
@@ -603,7 +630,7 @@ if (process.argv.some(arg => ['--serve-fixture', '--serve-ring-fixture', '--serv
   });
 
   test('date-field selection reaches the page and link endpoints and detail includes creation date', async t => {
-    const { base, calls, stop } = await startFixture();
+    const { base, graphCalls, stop } = await startFixture();
     t.after(stop);
     const range = 'start=2026-03-01&end=2026-03-01';
     const readGraph = async query => (await fetch(`${base}/api/graph?${range}${query}`)).json();
@@ -614,7 +641,7 @@ if (process.argv.some(arg => ['--serve-fixture', '--serve-ring-fixture', '--serv
     assert.equal(created.dateField, 'created');
     const stream = await (await fetch(`${base}/api/graph/links?${range}&dateField=created`)).text();
     assert.match(stream, /event: done/);
-    assert.deepEqual(calls.filter(c => c.name === 'gbrain_get_links').map(c => c.arguments.slug), [later.slug]);
+    assert.deepEqual(graphCalls.filter(c => c.name === 'get_links').map(c => c.arguments.slug), [later.slug]);
     const detail = await (await fetch(`${base}/api/page?slug=${encodeURIComponent(later.slug)}`)).json();
     assert.equal(detail.page.createdAt, later.created_at);
     assert.equal(detail.page.updatedAt, later.updated_at);
@@ -951,7 +978,7 @@ if (process.argv.some(arg => ['--serve-fixture', '--serve-ring-fixture', '--serv
 
   test('graph stream sends each page batch and reuses the listing for links', { timeout: 15000 }, async t => {
     const extraPages = Array.from({ length: 205 }, (_, i) => ({ ...sample, slug: `stream-${i}` }));
-    const { base, calls, stop } = await startFixture({ extraPages });
+    const { base, graphCalls, stop } = await startFixture({ extraPages });
     t.after(stop);
     const response = await fetch(`${base}/api/graph/stream`, { signal: AbortSignal.timeout(12000) });
     assert.match(response.headers.get('content-type'), /text\/event-stream/);
@@ -964,7 +991,7 @@ if (process.argv.some(arg => ['--serve-fixture', '--serve-ring-fixture', '--serv
       text += decoder.decode(value, { stream: true });
     }
     assert.match(text.split('\n\n')[0], /^event: pages\n/);
-    assert.equal(calls.some(c => c.name === 'gbrain_list_pages' && c.arguments.offset === 200), false);
+    assert.equal(graphCalls.some(c => c.name === 'list_pages' && c.arguments.offset === 200), false);
     for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
       text += decoder.decode(chunk.value, { stream: true });
     }
@@ -976,8 +1003,8 @@ if (process.argv.some(arg => ['--serve-fixture', '--serve-ring-fixture', '--serv
     assert.deepEqual(events.filter(([name]) => name === 'pages').map(([, data]) => data.pages.length), [100, 100, 7]);
     assert.equal(new Set(events.filter(([name]) => name === 'pages').flatMap(([, data]) => data.pages.map(page => page.slug))).size, 207);
     assert.deepEqual(events.map(([name]) => name), ['pages', 'pages', 'pages', 'pages-done', 'batch', 'batch', 'batch', 'done']);
-    assert.deepEqual(calls.filter(c => c.name === 'gbrain_list_pages').map(c => c.arguments.offset), [0, 100, 200]);
-    assert.equal(calls.filter(c => c.name === 'gbrain_get_links').length, 207);
+    assert.deepEqual(graphCalls.filter(c => c.name === 'list_pages').map(c => c.arguments.offset), [0, 100, 200]);
+    assert.equal(graphCalls.filter(c => c.name === 'get_links').length, 207);
   });
 
   test('Trash restores the exact tombstone and history filters snapshots from other sources', async (t) => {
@@ -1059,7 +1086,7 @@ if (process.argv.some(arg => ['--serve-fixture', '--serve-ring-fixture', '--serv
   });
 
   test('filtered graph and stream match, and deletion verifies the exact fixture tombstone', { timeout: 12000 }, async (t) => {
-    const { base, calls, stop } = await startFixture();
+    const { base, calls, graphCalls, stop } = await startFixture();
     t.after(stop);
     const url = `${base}/api/page?slug=${encodeURIComponent(sample.slug)}`;
     const range = 'start=2026-03-01&end=2026-03-01';
@@ -1067,7 +1094,7 @@ if (process.argv.some(arg => ['--serve-fixture', '--serve-ring-fixture', '--serv
     assert.deepEqual((await graph()).pages.map(p => p.slug), [sample.slug]);
     const stream = await (await fetch(`${base}/api/graph/links?${range}`)).text();
     assert.match(stream, /event: done/);
-    assert.deepEqual(calls.filter(c => c.name === 'gbrain_get_links').map(c => c.arguments.slug), [sample.slug]);
+    assert.deepEqual(graphCalls.filter(c => c.name === 'get_links').map(c => c.arguments.slug), [sample.slug]);
     assert.equal((await fetch(`${base}/api/graph?start=2026-02-29`)).status, 400);
     assert.equal((await fetch(`${base}/api/graph/links?start=2026-03-02&end=2026-03-01`)).status, 400);
     const detail = await (await fetch(url)).json();

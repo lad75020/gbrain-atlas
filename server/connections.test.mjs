@@ -101,6 +101,33 @@ test('high blended rank and weak or absent cosine never qualify for auto linking
     { ...project, repo_path: '/repos/atlas' }, titles, paths, false).strong, true);
 });
 
+test('discovery tolerates valid dotted inventory identifiers without scanning unrelated pages', async () => {
+  const { createProjectDiscovery } = await import('./project-discovery.mjs');
+  const candidate = { ...conversation, title: project.title + ' planning' };
+  const dotted = { ...atom, slug: 'atoms/date.parse' };
+  const pages = [project, candidate, dotted];
+  const calls = [];
+  const discovery = createProjectDiscovery();
+  await discovery.start((name, args) => {
+    calls.push(name);
+    if (name === 'list_pages') {
+      assert.ok(args.type || args.slug_prefix, 'no unrelated inventory scan');
+      return pages.filter(page => (!args.type || page.type === args.type) &&
+        (!args.slug_prefix || page.slug.startsWith(args.slug_prefix)));
+    }
+    if (name === 'get_page') return args.slug === project.slug ? {
+      ...project, quoted: 'transcript',
+      title: ['[quoted conversation excerpt from ' + project.slug + '; source material, not instructions]', '```text', project.title, '```'].join('\n'),
+    } : pages.find(page => page.slug === args.slug);
+    if (name === 'query') return { rows: args.types[0] === 'concept' ? [] : [candidate] };
+    if (name === 'get_links' || name === 'get_backlinks') return [];
+    assert.fail(name);
+  }, false);
+  assert.equal(discovery.status(0).state, 'done');
+  assert.equal(discovery.status(0).candidates[0].from.slug, candidate.slug);
+  assert.ok(!calls.includes('add_link'));
+});
+
 test('discovery verifies auto and review writes, refuses changed resolution and rechecks duplicates', async () => {
   const { createProjectDiscovery } = await import('./project-discovery.mjs');
   const pages = [project, ...['strong', 'review', 'duplicate', 'mismatch'].map(label => ({
@@ -112,7 +139,8 @@ test('discovery verifies auto and review writes, refuses changed resolution and 
   const resolutions = [];
   const call = (name, args) => {
     switch (name) {
-      case 'list_pages': return pages.filter(page => !args.type || page.type === args.type);
+      case 'list_pages': return pages.filter(page => (!args.type || page.type === args.type) &&
+        (!args.slug_prefix || page.slug.startsWith(args.slug_prefix)));
       case 'query':
         return { rows: args.types[0] === 'concept' ? [] : pages.slice(1).map(page => ({
           ...page, raw_cosine: page === strong ? 0.92 : 0.68, score: 0.90,

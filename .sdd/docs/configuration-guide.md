@@ -11,7 +11,7 @@ GBrain Atlas has two backend environment variables and a fixed development proxy
 | `GBRAIN_MCP_URL` | HTTP(S) URL | `http://127.0.0.1:4320/mcp` | No | Trusted Streamable HTTP MCP wrapper endpoint exposing `gbrain_*` tools | `server/gbrain.mjs:14-23` |
 | `PORT` | string parsed as number | `4318` | No | Loopback HTTP port; host remains `127.0.0.1` | `server/index.mjs:66-68` |
 
-The MCP wrapper manages its own GBrain configuration outside Atlas. Do not place credentials in this application's documentation or source.
+The MCP wrapper manages its own GBrain configuration outside Atlas. `GBRAIN_MCP_URL` does not affect live graph loading: graph pages and links always use the local GBrain stdio pool. Configure the local CLI and the wrapper for the same intended brain. Do not place credentials in this application's documentation or source.
 
 ## Configuration Files
 

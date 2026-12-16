@@ -3,7 +3,7 @@
 ## Prerequisites
 
 - Node.js 22 or later and npm; `package.json` declares npm 12.1.0 as package manager. Install dependencies from the project's lockfile with `npm ci`. Sources: `README.md:5-8`, `package.json:12-13`, `package-lock.json`.
-- A running MCP wrapper at `http://127.0.0.1:4320/mcp` with access to the intended brain and the `gbrain_*` tools exposed. Atlas does not launch a GBrain subprocess. Sources: `README.md:5-8`, `server/gbrain.mjs:14-23`.
+- The local GBrain CLI configured in `server/gbrain.mjs`, with access to the intended brain. Atlas launches up to 16 `gbrain serve` stdio workers on demand for the live graph. With HTTP selected, other features also need a running MCP wrapper (default `http://127.0.0.1:4320/mcp`) exposing the `gbrain_*` tools.
 - Local browser access to `127.0.0.1`. The HTTP server binds this address only. The brain may contain private data; do not forward or publish the port. Source: `server/index.mjs:66-68`, `README.md:19`.
 - No credentials are stored or requested by this project. Any GBrain authentication or backend configuration is managed by the installed GBrain environment, not defined here. No Dockerfile, CI release pipeline, cloud hosting recipe, database migration or service-manager configuration was found in this repository at documentation time.
 
@@ -54,7 +54,7 @@ Inspect terminal output for `GBrain Atlas: http://127.0.0.1:4318` or the configu
 
 ## Operational Procedures
 
-- To switch brains, configure the wrapper's GBrain connection outside Atlas, or set `GBRAIN_MCP_URL` to another trusted wrapper endpoint. Source: `server/gbrain.mjs:14-23`.
+- Keep the local GBrain CLI and HTTP wrapper pointed at the intended brain. Changing `GBRAIN_MCP_URL` changes only the HTTP upstream; it does not change the live graph's local stdio data source. Source: `server/gbrain.mjs`.
 - On an MCP request exception, the adapter clears and closes its MCP client; the next request attempts a fresh connection. A tool-returned error does not close the shared client. Individual relationship lookup failures do not remove the graph pages; the relationship stream reports them separately. Sources: `server/gbrain.mjs`, `server/index.mjs`, `server/graph.mjs`.
 - Keep the service on loopback. It has no HTTP login; read routes can reveal private GBrain content. The delete route checks the local same-origin request and page revision, but is not an authentication boundary against other local processes. Do not expose it through a network proxy. Source: `server/index.mjs`.
 - Before changing the local installation, retain your own previous source/build copy. No database migration or restore command is supplied here because this application stores no separate database and the repository defines no migration procedure. Sources: `server/index.mjs`, `package.json`.
