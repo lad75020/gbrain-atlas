@@ -1,36 +1,24 @@
-# Documentation Evidence
+# Documentation evidence
 
-## Scope and index
+## Scope
 
-- Application: `gbrain-atlas`, rooted at `/Volumes/WDBlack4TB/Code/gbrain-atlas`.
-- Codebase-memory project: `Volumes-WDBlack4TB-Code-gbrain-atlas`.
-- Indexed in moderate mode; `index_status` returned `ready` with 86 nodes and 139 edges before documentation was created. These are point-in-time counts, not runtime page counts.
-- After a concurrent source change to server-backed page-type filtering, the index was refreshed and `index_status` returned `ready` with 87 nodes and 133 edges. The documentation below reflects the refreshed source.
-- The repository has no committed `HEAD` and all application files were already untracked before this documentation pass. `detect_changes` returned no changed files, so it cannot characterize the pre-existing untracked files.
-- No `.sdd` specifications or API contracts existed at discovery. No contract-driven API reference is generated; the runtime route inventory below is implementation evidence, not a formal API contract.
+Behavior was traced from the current checkout, including the authoring server and Angular components. The route and topic inventory is based on the operation registrations and handlers. `npm test` and `npm run build` verified the checkout; these checks did not require a live GBrain deployment.
 
-## Graph evidence
+## Source and test matrix
 
-- `list_projects`, `index_status`, `get_graph_schema`, `get_architecture`, `search_graph`, `query_graph`, `trace_path`, `get_code_snippet`, `search_code`, and `detect_changes` were used before documentation drafting.
-- Schema has `Function`, `Method`, `Class`, `Interface`, `File`, `EnvVar` and other nodes; relevant edges include `CALLS`, `IMPORTS`, `CONFIGURES`, and `CONTAINS_FILE`. No `HTTP_CALLS` or `HANDLES` edges were extracted for these Express routes; route details were checked directly in `server/index.mjs`.
-- Architecture clusters separate the MCP adapter (`call`, `decode`, `connect`, `close`) from UI graph loading and page selection. `query_graph` finds `App.load -> BrainApi.graph`, `App.select -> BrainApi.detail`, server index -> `call` and `mapLimited`, and `CONFIGURES` links for `GBRAIN_BIN` and `PORT`.
-- `trace_path` targets: `server.gbrain.call` (caller `server/index.mjs`, callees `connect`, `decode`, `close`); `App.load` (called by `ngOnInit` and `previous`, calls `BrainApi.graph`); `App.select` (called by `selectKey`, calls `BrainApi.detail`). Graph resolution also shows a likely false positive `App.select -> BrainApi.graph` due to the UI signal named `graph`; the direct source determines behavior.
-- `get_code_snippet` confirmed the MCP retry/reset behavior at `server/gbrain.mjs:25-36` and selected-page graph expansion at `src/app/app.ts:75-92`. `search_code` located `GBRAIN_BIN`, `PORT`, `/api/` paths, and MCP calls.
+| Behavior | Implementation | Test or fixture evidence |
+| --- | --- | --- |
+| Startup, transport, write guards and cancellation | [package scripts](../../package.json), [proxy](../../proxy.conf.json), [registry](../../server/index.mjs), [WebSocket engine](../../server/websocket.mjs), [browser socket](../../src/app/atlas-socket.ts) | [Atlas HTTP and socket fixtures](../../server/atlas-http.test.mjs), [HTTP MCP adapter](../../server/gbrain-http.test.mjs) |
+| Progressive page/link loading, date filters, partial links, stdio capacity | [graph](../../server/graph.mjs), [pool](../../server/graph-stdio.mjs), [workspace](../../src/app/app.ts) | [graph batching and dates](../../server/graph.test.mjs), [pool lifecycle and cancellation](../../server/graph-stdio.test.mjs), [stream integration](../../server/atlas-http.test.mjs) |
+| Graph presentation and sidebar filters | [workspace markup](../../src/app/app.html), [rings](../../src/app/graph-layout.ts), [overview](../../src/app/hub-layout.ts), [Galaxy](../../src/app/galaxy.ts) | [exact rings](../../src/app/graph-layout.test.mjs), [hub bands](../../src/app/hub-layout.test.mjs), [Galaxy projection](../../src/app/galaxy-layout.test.mjs), [stable type colors](../../src/app/node-colors.test.mjs) |
+| Inspections, ranking, traversal and discovery | [inspector](../../src/app/page-structure.ts), [connections and ranking](../../server/connections.mjs), [discovery](../../server/project-discovery.mjs) | [source identity, cursor and linking tests](../../server/connections.test.mjs), [inspector identity history](../../src/app/inspector-history.test.mjs), [title display](../../src/app/inspector-title.test.mjs), [connection query](../../src/app/connection-query.test.mjs) |
+| Basic, Semantic and Literal search | [search service](../../server/search.mjs), [MCP decoder](../../server/gbrain.mjs), [workspace](../../src/app/app.ts) | [search and coverage fixtures](../../server/search.test.mjs), [decoder notices and normalization](../../server/gbrain.test.mjs) |
+| Versions, exact soft delete, tombstone restore and anchored edits | [recovery](../../server/page-recovery.mjs), [malformed reports](../../server/malformed-pages.mjs), [routes](../../server/index.mjs) | [recovery, filtered graph and malformed edit integration](../../server/atlas-http.test.mjs), [review warning state](../../src/app/reviewed-extraction.test.mjs) |
+| Quick capture, create, append, replace, batch, receipts and learned/queue review | [authoring backend](../../server/authoring.mjs), [authoring UI](../../src/app/authoring.html), [authoring adapter](../../src/app/authoring-api.ts) | [protected replacement, source tags, receipts, preview and append](../../server/authoring.test.mjs), [WebSocket authoring and review fixture](../../server/atlas-http.test.mjs) |
+| Transport persistence, stdio isolation and model allowlist | [settings](../../server/settings.mjs), [settings UI](../../src/app/settings.html) | [persistence and client leases](../../server/settings.test.mjs), [transport switch, graph isolation, model readback](../../server/settings-http.test.mjs) |
+| Health, repair, atom and link extraction | [operations health](../../server/operations-health.mjs), [atom drain](../../server/atom-drain.mjs), [link extraction](../../server/link-extraction.mjs), [repair](../../server/stale-page-repair.mjs) | [health cache and failure signals](../../server/operations-health.test.mjs), [manual job receipts](../../server/atom-drain.test.mjs), [automatic sequencing](../../server/atom-auto.test.mjs), [link verification](../../server/link-extraction.test.mjs), [repair lifecycle](../../server/stale-page-repair.test.mjs) |
+| Diagnostic timing and sanitization | [performance recorder](../../server/performance.mjs) | [overlapping requests and omission of payloads](../../server/performance.test.mjs) |
 
-## Primary source and behavior
+## Limits of this evidence
 
-- `README.md:1-36`: product scope, local-only intent, setup, caveats.
-- `package.json:1-38`, `angular.json:40-92`, `proxy.conf.json:1-6`, `.gitignore:1-44`: dependencies, npm scripts, build output, dev proxy, excluded generated trees.
-- `src/main.ts:1-6`, `src/app/app.config.ts:1-10`, `src/app/brain-api.ts:1-11`, `src/app/models.ts:1-14`: Angular bootstrap, HTTP requests and view models.
-- `src/app/app.ts:18-120`, `src/app/app.html:1-81`: pagination, selection, search, server-backed page-type filter, focus, zoom, graph layout, display and error states.
-- `server/index.mjs`: GET routes, same-origin soft deletion, validation, security headers, static serving, loopback binding, shutdown.
-- `server/gbrain.mjs`, `server/gbrain.test.mjs`, `server/gbrain-http.test.mjs`: Streamable HTTP MCP startup, prefixed tool names, response decoding, normalization, bounded mapping and tests. The earlier graph observations above describe the former stdio implementation.
-- Graph pages come from `list_pages` ordered `updated_desc`, in batches of 100, optionally filtered by type. The preview stops after one batch. The browser then streams outbound links in batches, with MCP concurrency bounded to 12; individual lookup errors increment `linkErrors`. Page details fetch the page and its outgoing and incoming links independently.
-
-## Evidence gaps and caveats
-
-- No `.sdd` contracts, published API stability promise, Dockerfile, CI pipeline, launch service definition, migration script, or configured external deployment is present in the inspected project files. Deployment guidance is therefore a local manual runbook, not a claim of production readiness.
-- Server tests cover adapters, bounded mapping, and the MCP HTTP client against a local test endpoint. Runtime health and GBrain content depend on the configured MCP wrapper and brain.
-- The first-batch node count is not a total; the browser replaces it with the complete matching page set when the background request succeeds.
-- Page types are derived from pages already loaded. The sidebar can gain more types as the full page set arrives.
-- The application has no user login. The one write route validates the local origin, source and revision, and checks for a tombstone; loopback binding is not authentication or safe public exposure.
+The fixture grant, advertised catalog, retained jobs, and CLI outputs are simulated. The source establishes Atlas-side validation and response handling; live availability, actual GBrain permissions and data equivalence require the deployment's own observations. See [requirements](functional-requirements.md) and [deployment](deployment-guide.md).

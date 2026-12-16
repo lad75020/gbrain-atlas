@@ -1,84 +1,75 @@
-# User Guide
+# User guide
 
-## Features
+## Fixture quickstart
 
-### Browse recent memory pages
+With dependencies installed, build the browser and start a disposable authoring fixture.
 
-The graph shows the most recently updated pages first while the rest load. Page colors indicate type; the type list grows as more pages arrive. Selecting a type loads matching pages from GBrain in the same way.
+```sh
+npm run build
+node server/atlas-http.test.mjs --serve-authoring-fixture
+```
 
-### Inspect pages and connections
+1. Open the printed loopback URL. In **Search**, use Basic and search for **Disposable fixture**. Open the result with source `brain` and slug `fixture/page`. Browse the two structured tags and timeline entries independently.
+2. Select **Write to selected page**. Append opens with the source and slug filled in. Switch to Replace Markdown to inspect the full draft. Close without saving if you only want to explore.
+3. Use the sidebar's **Write to GBrain** icon to capture a Quick note in source `brain`. The fixture first returns a pending receipt; select **Check receipt** to see it committed. In the same dialog, choose **Review extraction** to load the fixture items and practice an individual decision. Undoing the fixture duplicate displays a host command but does not execute it.
 
-Select a node to see its title, type, slug, source, update date, tags, plain-text memory and incoming/outgoing links in the inspector. Select a connection to inspect its linked page. Neighbor pages can be added to the current graph as placeholder nodes when you inspect a page. Source: `src/app/app.ts:75-92`, `src/app/app.html:68-79`.
+You have moved from a search result to its exact GBrain address, opened source-qualified metadata, and followed a write receipt without touching live data. Stop with Ctrl+C. Fixtures use disposable MCP responses and fake executables. See [authoring outcomes](api-reference.md#authoring-and-structured-review).
 
-### Search, filter and focus
+Additional fixture modes use the same script and printed URL.
 
-Search queries GBrain's indexed memory; it is separate from the server-backed page-type filter. `Linked pages` hides disconnected nodes. `Focus neighborhood` shows links incident to the selected page and their endpoints, with relationship labels. Use the zoom controls to enlarge or reduce the SVG view. Source: `src/app/app.ts:35-64,98-119`, `src/app/app.html:25-63`.
+| Flag | Walkthrough |
+| --- | --- |
+| `--serve-fixture` | Turn Automatic extraction on. While the fake job runs for about 14 seconds, reload or open another tab to see shared state. Turn the switch off and watch the current job finish. After the queue clears, select Repair pages. Reload during the roughly five-second fake repair. The fixture starts with three stale pages and reports zero after repair. Restart the fixture to reset it. |
+| `--serve-connections-fixture` | Select a fixture project from Server-ranked hubs. Try discovery in review mode and approve the fixture candidate. Inspect the new relationship through Load connections. |
+| `--serve-ring-fixture` | Compare overview bands and Exact Rings with the larger fixture inventory. |
+| `--serve-malformed-fixture` | Open Review malformed items from the sidebar. Compare the exact fixture page with the unresolved item. |
 
-## Usage Instructions
+The browser fixture launcher and integration tests live in [atlas-http.test.mjs](../../server/atlas-http.test.mjs). See [deployment](deployment-guide.md) for live startup.
 
-### Open and browse
+## Browse the workspace
 
-**Prerequisites:** Start the local application and ensure GBrain is available, as described in [deployment-guide.md](deployment-guide.md). Open `http://127.0.0.1:4318/`.
+| Tab | How to use it |
+| --- | --- |
+| **Hub Overview** | Explore fixed link-count bands with a limited number of pages per band. Hover a ring for its range and hidden count, or hover a dot for its distinct neighbor count. |
+| **Exact Rings** | See every matching page by exact degree. Drag to pan and use the zoom buttons. Filter on update or creation dates using inclusive UTC bounds. Either date can be blank. An invalid range keeps the last valid view. |
+| **Galaxy** | Drag or use arrow keys to orbit the 3D sphere projection. Use the zoom buttons and select a sphere or choose a page from the inspector dropdown. Sphere size and heat reflect visible relationships. |
+| **Server-ranked hubs** | Choose a page type and inspect live rankings by incoming and outgoing relationships. Distinct neighbors are reported separately and mentions are excluded. Check the coverage notice before interpreting the ranks. |
+| **Find missing project links** | Run a review scan of ranked conversation and concept candidates for readable projects. Check identity, reason and cosine before selecting **Link pages**. Automatic linking is opt-in before Start scan and has stronger evidence gates. Partial results and blocked cross-source candidates are visible. |
+| **Search** | Use Basic for indexed words, Semantic for related meaning and Literal match for phrases or identifiers. Select a result to inspect it while keeping the result list. |
+| **Trash** | Review exact soft-deleted pages and restore eligible entries while GBrain retains the tombstones. Use **Scan next batch** even if an intermediate batch contains no deleted items. |
 
-1. Start exploring as soon as the first nodes appear. If the connection fails, check the local GBrain service and select `Retry`.
-2. On wide screens, choose a page type on the left to load matching pages or select `Refresh` to reload the current type.
-3. Connections load in the background and make the most connected pages larger and more central. Select `Show all links` to reveal lines as connections arrive, or `Linked pages` to hide unconnected pages after loading.
-4. Select `Reset view` to clear the filters, focus and zoom.
+Use the sidebar for page-type filtering on graph/ranked views. Exact Rings dates apply only to that view. In ring views, **Linked pages** hides unconnected pages after loading, **Show overview links** or **Show all links** draws edges, **Focus neighborhood** narrows the graph to the selected node and connected neighbors, and **Reset view** resets the view. Refresh reloads the graph. Use Tab and Enter to inspect SVG nodes. Page batches arrive before links finish, so counts can change. Theme and Settings are in the top bar. See [workspace template](../../src/app/app.html) and [graph controls](../../src/app/app.ts).
 
-In **Exact Rings**, choose **Update date** or **Created date** under **Date range (UTC)**. Both dates are inclusive and either can be blank. Changes refresh Exact Rings only; switching tabs keeps your dates without filtering other views. **Clear dates** removes the bounds.
+## Inspect, traverse and recover
 
-**Expected result:** Pages appear as nodes, and requested links between visible pages appear as directed lines.
+The inspector stays open across tabs. It shows page title, type, slug, source, UTC timestamps, plain-text memory, structured tags and timeline. Use their own Previous and Next buttons where multiple tags or timeline entries are available. Either section can fail independently. Back and Forward move through up to 10 recent exact pages. **Version History** shows up to 20 fetched snapshot records filtered to the exact page ID, with title, timestamp and reason where available. Snapshot restoration is unavailable.
 
-### Inspect and follow a relationship
+Under **Connections**, choose direction, any/untyped/exact relationship type, and positive depth or `all`. Select **Load connections** and step through results with Previous and Next. Projects also offer **Project descendants**, which follows project associations to conversations and concepts, then atom provenance. Traversal can take time and may fail if coverage is incomplete.
 
-1. Click a node, or tab to it and press Enter or Space.
-2. Read its details, including **Created (UTC)** and **Updated (UTC)**, in the right-hand inspector.
-3. Set the connection filters and select the **Load connections** icon beside **Connections**. Use **Previous connection** and **Next connection** to browse the results one at a time. Select the displayed result to open that page.
-4. Select the **Version history** icon beside the inspector's Back and Forward arrows to view saved snapshots of the current page.
-5. Select `Focus neighborhood` to limit the graph to the selected node and its visible connections. Hover a line for its relationship type, or read labels in focused mode.
+To remove a page, use **Delete page** in the inspector and confirm the named page. Open **Trash** to restore the verified tombstone during GBrain's advertised 72-hour recovery window. Restoration needs HTTP; Atlas supplies no permanent purge control. See [inspector](../../src/app/app.html), [structured data](../../src/app/page-structure.ts) and [recovery UI](../../src/app/page-recovery.html).
 
-**Expected result:** The inspector updates with the selected page's memory and links. Source: `src/app/app.ts:75-92,109-112`, `src/app/app.html:45-59,68-79`.
+## Search
 
-### Delete a page
+- **Basic** calls GBrain's indexed keyword search.
+- **Semantic** performs a ranked page-oriented query. Snippets and a degraded-results notice appear when applicable.
+- **Literal match** accepts capitalization and spacing variations while matching punctuation as typed. Results arrive in batches with progress, scanned/unreadable counts, exclusions and incomplete reasons. Select **Stop scan** to keep matches received so far. A partial scan with zero results does not establish absence.
 
-Open the page in the inspector, select the trash icon, and confirm the page name. Atlas removes the page from the graph after verifying GBrain's soft delete. Cancel leaves it untouched. To recover a page within 72 hours, open the **Trash** tab and choose **Restore**. Atlas does not purge pages.
+See [search implementation](../../server/search.mjs) and [request reference](api-reference.md#graph-page-and-search).
 
-### Search memory
+## How to write and review memory
 
-1. Open **Search** and choose a mode: **Basic** for ranked keyword results, **Semantic** for related pages by meaning, or **Literal match** for a phrase or identifier.
-2. Enter your search and press Enter or select **Search**.
-3. Select a result with a page slug to open it in the inspector.
+1. Open **Write to GBrain** in the sidebar for Quick note, Create Markdown page, or Create a batch of pages. Choose an explicit source ID. Page creation expects frontmatter and a nonempty Markdown body. Batch creation requires an explicit preview and confirmation for 1-10 distinct slugs. The preview expires after five minutes and a submitted batch may partially succeed.
+2. Open **Write to selected page** for Append or Replace. Load its baseline. Append sends only the text to add, guarded by exact revision and tail digest. Replace requires complete, verifiable, unprotected Markdown and checks the revision. During malformed-item review, **Edit page** is the separate anchored editor for an eligible exact revision.
+3. For an accepted or uncertain write, use **Check receipt**. Keep the UUID if leaving Atlas before resolving the outcome. A disconnect does not replay a submission.
+4. Choose **Review extraction** in the authoring dialog. Select **Since** and load up to 50 newly learned items. Loading can mark items as shown in GBrain. Keep or explicitly confirm Undo for a single item. A host command or manual-resolution outcome is presented as text. The queue panels list unverified stubs, unattributed facts and possible duplicates with continuation where supplied. Queue reads and learned decisions have separate access requirements.
+5. For malformed output, use **Review malformed items** when offered. Open only the exact accessible page Atlas resolved from the report. The output warning can coexist with intact original content. See the [maintenance runbook](deployment-guide.md#maintenance-runbook) for repair and extraction controls.
 
-**Expected result:** Basic and Semantic request up to 50 ranked results. Literal match shows results while scanning and reports complete or partial coverage. Select **Stop scan** to keep the matches already received. A partial scan with no matches does not prove that the phrase is absent.
+A **page slug** is the address inside one GBrain source, not the title, a URL or a filename. For example, `projects/gbrain-atlas` is a slug and `brain` is a source ID. Use the pair shown in the inspector when targeting an existing page. Quick note generates its slug; batch file import uses each Markdown filename without its extension as the proposed slug. Review the exact targets and content before submitting. If one target already exists, that row can fail while new pages commit. In the disposable fixture, preview and commit one unused slug and `fixture/page` to exercise this case.
 
-## Configuration
+## Verify or troubleshoot a write
 
-The browser has no user-editable settings file in this repository. Page type, `Linked pages`, focus and zoom are temporary view controls; they are not persisted. The local server operator can set `GBRAIN_MCP_URL` for the MCP wrapper and `PORT` for the loopback HTTP port. The development proxy still targets port 4318 unless `proxy.conf.json` is changed. See [configuration-guide.md](configuration-guide.md) for details. Sources: `src/app/app.ts:20-34,109-116`, `server/gbrain.mjs:14-23`, `server/index.mjs:68-70`, `proxy.conf.json:1-6`.
+- **Pending or unknown:** use **Check receipt** before trying again. Treat an unreadable receipt as unknown, not as permission to resubmit.
+- **Conflict:** reopen the exact page and refresh its baseline; review the new content before applying your change. Atlas does not force a replacement over an unverified, held or protected page.
+- **Partial batch:** read the per-page results. Check that committed slugs open in the intended source, and correct only the failed rows before preparing another preview.
 
-## Common Workflows
-
-### Find a page and explore its neighbors
-
-1. Submit a GBrain search query.
-2. Select a result to open its inspector.
-3. Follow a connection or choose `Focus neighborhood`.
-4. If a page is not in the current graph, inspect its details through a search result or connection.
-5. Select `Reset view` to restore the unfiltered graph, or use `Refresh` to reload the current type.
-
-## Troubleshooting
-
-### Could not connect to GBrain
-
-If the graph displays `Could not connect to GBrain. Check the local MCP service and retry.`, confirm the MCP wrapper is running and check `/api/health` before choosing `Retry`. The server returns 502 on MCP failures. Source: `src/app/app.ts:67-72`, `src/app/app.html:30`, `server/index.mjs:61-64`.
-
-### Some connections are missing
-
-A warning about failed link lookups means the graph may omit edges. Choose `Retry links` after checking GBrain. The inspector can load a page's own relationships without a bulk link lookup.
-
-### Search or page details fail
-
-`Search failed. Try again.` and `Could not load this page.` are client error states. Verify GBrain with the health check in the deployment guide, then retry the action. A search result without a usable slug cannot be selected. Source: `src/app/app.ts:90-104`, `src/app/app.html:35-37`.
-
-### Only the first pages are visible
-
-While “Loading the rest of the pages…” is visible, the graph is still filling in. If the background request fails, the first pages remain available and you can select `Retry`.
+Authoring and learned decisions require trusted HTTP and advertised/authorized tools. Review refusal or unavailability messages before continuing. See [authoring UI](../../src/app/authoring.html), [authoring contracts](../../server/authoring.mjs) and [API outcomes](api-reference.md#authoring-and-structured-review).

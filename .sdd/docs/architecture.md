@@ -1,91 +1,53 @@
 # Architecture
 
-## System Overview
-
-GBrain Atlas is a local graph explorer. An Angular browser application asks a loopback Express server for pages, relationships, page details, search results, and confirmed soft deletion. The live graph uses a dedicated local GBrain MCP stdio pool; other reads use the selected transport. The browser does not speak MCP. The application does not define a database of its own.
-
-The graph renders the first batch of pages before the complete page set arrives. Page types are filtered by the server, and an individual page can be inspected without loading every connection. Sources: `server/index.mjs`, `server/graph.mjs`, `src/app/app.ts`.
-
-## Component Diagram
+## Components and trust boundaries
 
 ```mermaid
 flowchart LR
-    User[Local browser] --> UI[Angular App and SVG graph]
-    UI --> API[BrainApi HTTP client]
-    API --> Express[Loopback Express server]
-    Express --> Adapter[MCP adapter]
-    Adapter --> GraphPool[Live graph: local GBrain stdio pool]
-    Adapter --> GBrain[Other reads: selected HTTP wrapper or local stdio]
-    GBrain --> Brain[Configured local GBrain brain]
-    Express --> Static[Angular build assets]
+  Browser["Angular workspace"] -->|"HTTP assets and WebSocket"| Atlas["Express and operation registry"]
+  Tools["Local HTTP clients"] -->|"JSON and SSE"| Atlas
+  Atlas -->|"Canvas reads"| Pool["Dedicated stdio worker pool"]
+  Atlas -->|"Selected application reads"| Selected["HTTP MCP or read-only stdio"]
+  Atlas -->|"Eligible writes and verification"| Wrapper["GBrain HTTP MCP wrapper"]
+  Atlas -->|"Fixed subprocess invocations"| CLI["GBrain CLI or Hermes"]
+  Atlas -->|"Transport preference"| Settings["Private local settings file"]
 ```
 
-`BrainApi` requests the same-origin `/api` paths. Express serves the frontend and mediates MCP reads and soft deletion. The adapter maintains a connection promise, decodes structured or text results, and drops a failed connection so a later request can reconnect.
+Angular signals hold tab, graph, inspector, and workflow state. Separate layout modules serve each graph view. The browser API adapters use a single socket with request IDs, stream events and subscriptions. Express serves the browser build, retains JSON/SSE endpoints and shares registered handlers between transports. HTTP middleware checks local write origin and request encoding. WebSocket applies exact loopback upgrade checks and frame/body bounds. The endpoint is intended for local use and contains no per-user authentication. See [workspace](../../src/app/app.ts), [layouts](../../src/app/graph-layout.ts), [Galaxy](../../src/app/galaxy.ts), [browser socket](../../src/app/atlas-socket.ts) and [server](../../server/index.mjs).
 
-## Technology Stack
+## Data flow
 
-| Category | Technology | Purpose | Evidence |
-|----------|------------|---------|----------|
-| Language | TypeScript, JavaScript modules | Browser code and Node server | `src/app/app.ts`, `server/index.mjs` |
-| Browser framework | Angular 22 | Standalone UI, signals and HTTP client | `package.json:14-20`, `src/main.ts:1-6` |
-| Layout | `d3-force` | Fixed-iteration force-directed SVG positions | `package.json:22`, `src/app/app.ts:44-63` |
-| HTTP server | Express 5 | JSON API and static assets | `package.json:23`, `server/index.mjs:1-68` |
-| Integration | MCP JavaScript SDK 1.x | Streamable HTTP and local stdio clients for GBrain | `server/gbrain.mjs`, `server/graph-stdio.mjs` |
-| Build and tests | Angular CLI, Node test runner | Frontend build and adapter tests | `package.json:4-10`, `angular.json:40-92` |
+### Canvas and ranking
 
-## Design Decisions
+The canvas uses a lazy pool of up to four local GBrain MCP stdio workers. The server lists 100 pages per MCP batch and streams page summaries, then reuses that listing for outgoing link reads on the full stream. Listing and link fetches can be aborted. Link and missing-creation-date lookups fan out up to 16 tasks, with native workers separately bounded. Idle graph workers close after five seconds. Filtered exact creation-date queries can require metadata lookups when the list projection omits timestamps. A link lookup failure increments a counter and keeps successful batches. Canvas edge normalization follows legacy slug endpoints, so use source-qualified traversal for exact multi-source paths. Server-ranked hubs use the selected transport and an independent ranked query. See [canvas routes](../../server/index.mjs), [graph](../../server/graph.mjs), [stdio pool](../../server/graph-stdio.mjs) and [rank/traversal](../../server/connections.mjs).
 
-- **Local HTTP boundary.** Express binds `127.0.0.1`, and the browser uses same-origin paths rather than connecting to GBrain. This keeps the application from intentionally listening on a public interface; there is no login or per-user authorization layer. Do not publish the port through a proxy. Sources: `server/index.mjs:66-68`, `src/app/brain-api.ts:8-10`, `README.md:19`.
-- **Limited mutation surface.** GET routes only read. `DELETE /api/page` is the only write: it checks the local same-origin request, verifies the page identity and revision, calls `gbrain_delete_page` without purge, then checks the exact tombstone. Sources: `server/index.mjs`, `server/gbrain.mjs`.
-- **Progressive graph loading.** The browser renders page batches as they arrive, then receives relationship batches. All live graph requests share a pool of up to four local GBrain stdio workers, started on demand and closed after five seconds of pool inactivity. Graph requests never fall back to HTTP. Only edges whose endpoints are in the requested graph are streamed. A disconnected request stops scheduling more work. Sources: `server/index.mjs`, `server/graph.mjs`, `server/graph-stdio.mjs`, `src/app/app.ts`.
-- **Plain-text memory display and browser security headers.** Angular interpolation renders memory content as text; the server sends a CSP, `nosniff`, `no-referrer`, and `no-store`. These measures do not replace access control if the service is exposed beyond localhost. Sources: `src/app/app.html:72-77`, `server/index.mjs:7-14`.
+### How the graph views differ
 
-No design records or documented alternatives were found; the rationale above is inferred from the implementation and README, not a recorded trade-off analysis.
+| View | Placement and degree | Trade-off |
+| --- | --- | --- |
+| Hub Overview | Five fixed bands (20+, 5-19, 2-4, 1, 0 distinct neighbors), capped at 6, 12, 18, 24 and 8 visible nodes respectively. Within each band, sort by descending degree then slug. A selected node can replace the last sampled node. | Stable, compact overview; hidden nodes are not missing from GBrain. |
+| Exact Rings | Counts eligible incident link rows. D3 link, radial, repulsion and collision forces settle in 160 ticks. The resulting order is distributed on exact-degree rings, and isolated pages are packed into outer rings. The layout expands the SVG view box to retain separation. | Represents the loaded page set but can be denser and more expensive than the overview. |
+| Galaxy | Seeds placement by `sourceId` and `slug`, uses logarithmic distinct-neighbor heat for size and radius, then projects yaw, tilt and zoom into a 2D canvas. Edges with ambiguous slug-only endpoints are not assigned to a source. | Visual orientation rather than an authoritative cross-source edge view. |
 
-## Directory Structure
+See [Hub Overview](../../src/app/hub-layout.ts), [Exact Rings](../../src/app/graph-layout.ts) and [Galaxy projection](../../src/app/galaxy-layout.ts).
 
-```text
-gbrain-atlas/
-  README.md                  Existing quick-start and product overview
-  package.json               Dependencies and npm scripts
-  angular.json               Angular build and dev-server settings
-  proxy.conf.json            Dev-server /api proxy
-  server/
-    index.mjs                HTTP API and static serving
-    gbrain.mjs               MCP client and data adapters
-    gbrain.test.mjs          Adapter/concurrency tests
-  src/
-    main.ts                  Angular bootstrap
-    styles.css               Global styles
-    app/
-      app.ts                 UI state and graph layout
-      app.html               Graph and inspector template
-      app.css                Component styles
-      app.config.ts          Angular providers
-      brain-api.ts           HTTP client
-      models.ts              Browser view-model interfaces
-  public/                    Static assets
-  .sdd/docs/                 Evidence and application documentation
-```
+### Inspector and search
 
-Generated `dist/`, `.angular/` and `node_modules/` are excluded from the diagram; see `.gitignore` and `angular.json`.
+Detail fetches page data and immediate incoming/outgoing links concurrently. Structured tags use an exact metadata projection because slug-only tags can blend across sources. Timeline is an independent structured call. Traversal follows source-qualified edge windows and publishes discoveries incrementally; versions match upstream page ID and Trash filters live/tombstone listing windows. Basic search uses the indexed tool, Semantic uses ranked page-oriented query, and Literal match follows exact search continuation with deduplication and coverage. See [authoring reads](../../server/authoring.mjs), [recovery](../../server/page-recovery.mjs) and [search](../../server/search.mjs).
 
-## Data Flow
+### Writes, maintenance and state
 
-### Initial and progressive graph
+The HTTP MCP wrapper uses prefixed tool names; native stdio uses unprefixed allowlisted reads. The adapter handles tool envelopes and incomplete/degraded replies; a lost session releases the connection for later requests. Settings leases protect transport transitions while in-flight operations complete. Version checks, identity verification and receipt/readback checks are operation-specific. Authoring mutation serialization and single-use batch previews live in the Atlas process. GBrain owns durable memory, versions, job records and write receipts.
 
-`App.ngOnInit` opens `/api/graph/stream`. Atlas displays each page batch as it arrives, then receives relationship batches built from the same page listing. A link-only retry uses `/api/graph/links`. **Show all links** changes which lines are drawn, not which data is fetched. Changing type or refreshing cancels the previous stream. Sources: `src/app/app.ts`, `src/app/brain-api.ts`, `src/app/app.html`, `server/index.mjs`.
+Discovery candidates, automatic extraction state, last repair status and observed manual drain receipts are in-process. Maintenance shares a process interlock and relies on upstream queue visibility for external work. The subscription scheduler sends changed snapshots and coalesces upstream-only polling while listeners exist. Operations reports and backlog reads cache independently per selected client. Reports coalesce in flight and expire at UTC midnight or after at most 60 seconds for known checks and 10 seconds after completion for unknown checks. Backlog refresh has a five-second cache and a 30-second focused Doctor deadline. See [MCP adapter](../../server/gbrain.mjs), [settings](../../server/settings.mjs), [authoring](../../server/authoring.mjs), [operations health](../../server/operations-health.mjs), [interlock](../../server/drain-health.mjs) and [subscriptions](../../server/websocket.mjs).
 
-### Inspect a page
+## Implementation map
 
-Selecting a node calls `/api/page` with its slug. Express concurrently requests `get_page`, `get_links`, and `get_backlinks`. The inspector displays normalized text and relationships; the client also adds missing linked slugs as `linked` placeholder nodes and deduplicates edges by source, target, and type. Following a connection selects that page. Sources: `server/index.mjs:42-50`, `src/app/app.ts:79-96`, `src/app/app.html:68-79`.
+| Area | Source |
+| --- | --- |
+| Bootstrap, scripts and browser build | [main.ts](../../src/main.ts), [package.json](../../package.json), [angular.json](../../angular.json) |
+| Workspace, data adapters and dialogs | [app.ts](../../src/app/app.ts), [brain-api.ts](../../src/app/brain-api.ts), [authoring.ts](../../src/app/authoring.ts), [page-recovery.ts](../../src/app/page-recovery.ts) |
+| Local API transports and MCP capability handling | [index.mjs](../../server/index.mjs), [websocket.mjs](../../server/websocket.mjs), [gbrain.mjs](../../server/gbrain.mjs) |
+| Maintenance and diagnostics | [operations-health.mjs](../../server/operations-health.mjs), [atom-drain.mjs](../../server/atom-drain.mjs), [link-extraction.mjs](../../server/link-extraction.mjs), [stale-page-repair.mjs](../../server/stale-page-repair.mjs) |
 
-### Search
-
-Basic and Semantic use the `search` WebSocket operation and request up to 50 ranked hits from GBrain. Literal match uses `search.literal.stream`: Atlas follows GBrain's `search_exact` cursor, streams source-qualified matches, and reports scan coverage separately from match count. Search is separate from page-type filtering; result selection uses the shared inspector. Sources: `src/app/app.ts`, `src/app/brain-api.ts`, `server/index.mjs`, `server/search.mjs`.
-
-## Security and Failure Boundaries
-
-The HTTP server returns 400 for invalid graph offsets or types, page slugs, or search queries; 404 for a missing page; and 502 when a wrapped MCP request fails. Individual `get_links` failures in `/api/graph` instead yield an incomplete graph with a `linkErrors` count and a retry notice. The health endpoint calls GBrain `get_stats`, so its success reports MCP responsiveness rather than merely an open socket. Sources: `server/index.mjs:20-66`, `src/app/app.html:30-31`.
-
-No formal API contract exists under `.sdd`; the route inventory here is an implementation snapshot, not a versioned public API reference. See [evidence.md](evidence.md).
+See [configuration](configuration-guide.md), [API reference](api-reference.md) and [test evidence](evidence.md).

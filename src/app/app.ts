@@ -1,3 +1,5 @@
+import { Authoring } from './authoring';
+import { PageStructure } from './page-structure';
 import { ChangeDetectionStrategy, Component, computed, DestroyRef, inject, OnInit, signal, viewChild } from '@angular/core';
 import { DatePipe, NgTemplateOutlet } from '@angular/common';
 import { FormsModule } from '@angular/forms';
@@ -11,6 +13,7 @@ import { GraphPan } from './graph-pan';
 import { Galaxy } from './galaxy';
 import { arrangeHubOverview } from './hub-layout';
 import { historyTarget, recordPage, replayPage, type InspectorHistory } from './inspector-history';
+import { inspectorTitle } from './inspector-title';
 import { createNodeColors } from './node-colors';
 import type { ConnectionNode, DateField, Detail, DiscoveryScan, Graph, Link, LiteralCoverage, MalformedReport, PageTarget, RankedHubs, SearchMode, SearchResult, UpdateRange } from './models';
 
@@ -39,12 +42,13 @@ function savedTheme(): ThemePreference {
 
 @Component({
   selector: 'app-root',
-  imports: [DatePipe, NgTemplateOutlet, FormsModule, OperationsHealth, Settings, PageRecovery, GraphPan, Galaxy],
+  imports: [DatePipe, NgTemplateOutlet, FormsModule, OperationsHealth, Settings, PageRecovery, GraphPan, Galaxy, Authoring, PageStructure],
   templateUrl: './app.html',
   styleUrl: './app.css',
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class App implements OnInit {
+  readonly inspectorTitle = inspectorTitle;
   private readonly api = inject(BrainApi);
   readonly connectionMode = signal('connected');
   readonly connectionDepth = signal('1');
@@ -81,7 +85,6 @@ export class App implements OnInit {
   readonly effectiveTheme = computed(() => this.theme() === 'system' ? (this.systemIsDark() ? 'dark' : 'light') : this.theme());
   readonly graph = signal<Graph>({ pages: [], links: [], linkErrors: 0 });
   readonly detail = signal<Detail | null>(null);
-  readonly tagIndex = signal(0);
   readonly selected = signal<string | null>(null);
   readonly focused = signal(false);
   readonly linksOnly = signal(false);
@@ -286,7 +289,6 @@ export class App implements OnInit {
   }
 
   private clearSelection() {
-    this.tagIndex.set(0);
     this.clearConnections();
     this.detailRequest?.unsubscribe();
     this.resetEditor();
@@ -352,12 +354,6 @@ export class App implements OnInit {
     this.loadDetail(slug, sourceId, forReview);
   }
 
-  navigateTag(direction: -1 | 1) {
-    if (this.detailLoading()) return;
-    const next = this.tagIndex() + direction;
-    if (next >= 0 && next < (this.detail()?.page.tags.length ?? 0)) this.tagIndex.set(next);
-  }
-
   navigateHistory(direction: -1 | 1) {
     if (this.historyBusy()) return;
     const target = direction === -1 ? this.backTarget() : this.forwardTarget();
@@ -371,7 +367,6 @@ export class App implements OnInit {
 
   private loadDetail(slug: string, sourceId: string | undefined, forReview: boolean, replayCursor?: number) {
     if (this.editBusy() || this.deleting()) return;
-    this.tagIndex.set(0);
     this.detailRequest?.unsubscribe();
     this.clearConnections();
     this.connectionMode.set('connected');
@@ -411,6 +406,15 @@ export class App implements OnInit {
         this.detail.set(null); this.detailLoading.set(false); this.detailError.set('Could not load this page.');
       },
     });
+  }
+
+  authoringChanged(target?: PageTarget) {
+    this.load();
+    this.refreshSearch();
+    const current = this.detail()?.page;
+    if (target && current?.slug === target.slug && current.sourceId === target.sourceId) {
+      this.select(target.slug, target.sourceId);
+    }
   }
 
   pageRestored() {

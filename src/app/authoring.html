@@ -1,0 +1,153 @@
+<dialog #dialog aria-labelledby="authoring-heading">
+  <header>
+    <h2 id="authoring-heading">GBrain authoring and review</h2>
+    <button type="button" (click)="dialog.close()">Close</button>
+  </header>
+  <label>Action
+    <select [ngModel]="mode()" (ngModelChange)="choose($event)" [disabled]="busy() || !!receipt() || !!preview()">
+      <option value="capture">Quick note</option>
+      <option value="create">Create Markdown page</option>
+      <option value="replace">Replace Markdown page</option>
+      <option value="append">Append to a page</option>
+      <option value="batch">Create a batch of pages</option>
+      <option value="review">Review extraction</option>
+    </select>
+  </label>
+
+  @if (mode() === 'review') {
+    <section>
+      <h3>Newly learned</h3>
+      <label>Since <input type="date" [ngModel]="since()" (ngModelChange)="since.set($event)"></label>
+      <button type="button" [disabled]="learnedBusy() || !since()" (click)="refreshLearned()">Load learned items</button>
+      @if (learnedBusy()) { <p role="status">Loading learned items…</p> }
+      @if (learned(); as response) {
+        @if (response.value; as view) {
+          <p>Showing up to 50 items since {{ since() }}.</p>
+          @for (item of view.items; track $index) {
+            <article>
+              <h4>{{ item.kind }} · {{ item.state }}</h4>
+              <p>{{ item.source_id }}{{ item.subject ? ' / ' + item.subject : '' }}</p>
+              <p class="verbatim">{{ item.text }}</p>
+              @if (item.evidence || item.commands) {
+                <details><summary>Evidence and host commands</summary>
+                  @if (item.evidence) { <pre>{{ item.evidence | json }}</pre> }
+                  @if (item.commands) { <pre>{{ item.commands | json }}</pre> }
+                </details>
+              }
+              @let decision = decisions()[item.id];
+              @if (decision) {
+                <p role="status">GBrain outcome · {{ decision.state }} {{ decision.message }}</p>
+                @if (decision.receipt) { <pre>{{ decision.receipt | json }}</pre> }
+              }
+              @if (reviewable(item) && !decision) {
+                @if (item.family === 'change') {
+                  <button type="button" (click)="decide(item, 'keep')" [disabled]="busy()">Keep</button>
+                }
+                <button type="button" (click)="confirming.set(item.id)" [disabled]="busy()">Undo</button>
+                @if (confirming() === item.id) {
+                  <p>Undo item {{ item.id }}? GBrain may withdraw a fact, reverse a page change, or return a host command.</p>
+                  <button type="button" (click)="decide(item, 'undo')" [disabled]="busy()">Confirm undo for item {{ item.id }}</button>
+                  <button type="button" (click)="confirming.set(undefined)">Cancel undo</button>
+                }
+              }
+            </article>
+          } @empty { <p>No learned items in this window.</p> }
+          @if (view.conflict_backlog) {
+            <details><summary>Conflict backlog</summary><pre>{{ view.conflict_backlog | json }}</pre></details>
+          }
+          @if (view.thin_contacts) {
+            <details><summary>Thin contacts</summary><pre>{{ view.thin_contacts | json }}</pre></details>
+          }
+        } @else {
+          <p role="status">Learned items unavailable. {{ response.message }}</p>
+          @if (response.receipt) { <pre>{{ response.receipt | json }}</pre> }
+        }
+      }
+    </section>
+    <section>
+      <h3>Extraction queues</h3>
+      <button type="button" [disabled]="extractionBusy()" (click)="readExtraction('pending')">Unverified stubs</button>
+      <button type="button" [disabled]="extractionBusy()" (click)="readExtraction('unattributed')">Unattributed facts</button>
+      <button type="button" [disabled]="extractionBusy()" (click)="readExtraction('possible_duplicates')">Possible duplicates</button>
+      @if (extractionBusy()) { <p role="status">Loading extraction queue…</p> }
+      @else if (extraction(); as response) {
+        <h4>{{ list() === 'pending' ? 'Unverified stubs' : list() === 'unattributed' ? 'Unattributed facts' : 'Possible duplicates' }}</h4>
+        @if (response.value; as view) {
+          @let group = list() === 'unattributed' ? view.unattributed : view.possible_duplicates;
+          @let rows = list() === 'pending' ? view.pending : group?.rows;
+          @for (row of rows; track $index) { <pre>{{ row | json }}</pre> }
+          @empty { <p>No items in this result.</p> }
+          @if (group?.complete === false) { <p>GBrain reports incomplete coverage. {{ group?.reason }}</p> }
+          @if (list() === 'pending' && rows?.length === 25) {
+            <button type="button" (click)="readExtraction('pending', offset() + 25)">Next stubs</button>
+          }
+          @if (group?.next_offset; as offset) {
+            <button type="button" (click)="readExtraction('unattributed', offset)">Next facts</button>
+          }
+          @if (group?.next_cursor; as cursor) {
+            <button type="button" (click)="readExtraction('possible_duplicates', 0, cursor)">Next duplicates</button>
+          }
+        } @else {
+          <p role="status">Extraction queue unavailable. {{ response.message }}</p>
+          @if (response.receipt) { <pre>{{ response.receipt | json }}</pre> }
+        }
+      }
+    </section>
+  } @else if (preview(); as draft) {
+    <section>
+      <h3>Review create-only batch</h3>
+      <p>Source {{ draft.sourceId }}. Existing pages will be refused by GBrain.</p>
+      @for (page of draft.pages; track page.slug) {
+        <details open><summary>{{ page.slug }}</summary><pre>{{ page.content }}</pre></details>
+      }
+      <button type="button" (click)="commitBatch()" [disabled]="busy()">Commit reviewed batch</button>
+      <button type="button" (click)="preview.set(undefined)" [disabled]="busy()">Back to draft</button>
+    </section>
+  } @else {
+    <fieldset [disabled]="busy() || !!receipt()">
+      <label>Source ID <input [ngModel]="sourceId()" (ngModelChange)="sourceId.set($event); baseline.set(undefined)"></label>
+      @if (mode() !== 'capture') {
+        <label>Page slug <input [ngModel]="slug()" (ngModelChange)="slug.set($event); baseline.set(undefined)"></label>
+      }
+      @if (mode() === 'replace' || mode() === 'append') {
+        <button type="button" (click)="loadBaseline()" [disabled]="!sourceId() || !slug()">
+          {{ mode() === 'replace' ? 'Load complete Markdown' : 'Load revision and tail digest' }}
+        </button>
+        @if (baseline(); as base) { <p>Revision {{ base.revision }}</p> }
+      }
+      <label>
+        {{ mode() === 'capture' ? 'Note' : mode() === 'append' ? 'Text to append' : 'Complete Markdown with frontmatter' }}
+        <textarea rows="9" [ngModel]="content()" (ngModelChange)="content.set($event)"></textarea>
+      </label>
+      @if (mode() === 'batch') {
+        <label>Import Markdown files <input type="file" accept=".md,.markdown" multiple (change)="importMarkdown($event)"></label>
+        <p>File names without the Markdown extension become page slugs. Review the content and targets before committing.</p>
+        <button type="button" (click)="addPage()" [disabled]="!slug() || !content().trim() || batch().length >= 10">Add page to batch</button>
+        <ul>
+          @for (page of batch(); track $index) {
+            <li>{{ page.slug }} <button type="button" (click)="removePage($index)">Remove</button></li>
+          }
+        </ul>
+        <button type="button" (click)="previewBatch()" [disabled]="!sourceId() || !batch().length || !!slug() || !!content().trim()">Preview batch</button>
+      } @else {
+        <button type="button" (click)="submitPage()"
+          [disabled]="!sourceId() || !content().trim() || (mode() !== 'capture' && !slug()) || ((mode() === 'replace' || mode() === 'append') && !baseline())">
+          {{ mode() === 'capture' ? 'Capture note' : mode() === 'append' ? 'Append text' : mode() === 'replace' ? 'Replace page' : 'Create page' }}
+        </button>
+      }
+    </fieldset>
+  }
+
+  @if (busy()) { <p role="status">Waiting for GBrain…</p> }
+  @if (result(); as result) {
+    <p role="status"><strong>{{ result.state }}</strong> {{ result.message }}</p>
+    @if (result.receipt && mode() !== 'review') {
+      <details open><summary>GBrain receipt</summary><pre>{{ result.receipt | json }}</pre></details>
+    }
+  }
+  @if (receipt(); as receipt) {
+    <p>Request {{ receipt.requestId }}</p>
+    <button type="button" [disabled]="busy()" (click)="checkReceipt()">Check receipt</button>
+    <button type="button" [disabled]="busy()" (click)="dismissReceipt()">Clear receipt</button>
+  }
+</dialog>

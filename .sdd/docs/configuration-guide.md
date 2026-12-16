@@ -1,38 +1,34 @@
-# Configuration Guide
+# Configuration guide
 
-## Overview
+## Environment
 
-GBrain Atlas has two backend environment variables and a fixed development proxy target. No application `.env` parser, separate database configuration or per-user settings store appears in the inspected source. Environment variables override the backend's hardcoded defaults when present; the development proxy does not read those variables. Sources: `server/index.mjs:66-68`, `server/gbrain.mjs:14-20`, `proxy.conf.json:1-6`.
+Apply these to the Atlas backend process. Atlas reads its environment directly.
 
-## Environment Variables
+| Variable | Default | Behavior |
+| --- | --- | --- |
+| `PORT` | `4318` | Passed through `Number` to the listener. Bind address is always `127.0.0.1`. Port 0 is used by fixtures for a free port. |
+| `GBRAIN_MCP_URL` | `http://127.0.0.1:4320/mcp` | Streamable HTTP endpoint with `gbrain_*` tool names. Accepts HTTP(S). An alternate endpoint does not become trusted by setting this variable. |
+| `ATLAS_DEV_ORIGIN` | With `--angular-dev`, `http://127.0.0.1:4200`; otherwise unset | One exact HTTP IPv4 loopback origin for WS upgrades, subject to the server's origin and host checks. |
+| `ATLAS_SETTINGS_PATH` | `~/.config/gbrain-atlas/settings.json` | Absolute path outside the Atlas worktree. Invalid file/path can prevent startup. |
+| `ATLAS_NOUS_MODEL_WRITES` | Disabled | Exact value `1` opts into allowlisted main-model writes on trusted HTTP. |
+| `ATLAS_GBRAIN_CLI` | Unset | Absolute executable path for atom drain and automatic link/timeline extraction. Independent of graph and model CLI configuration. |
+| `ATLAS_DRAIN_SOURCE_ID` | `brain` | Source for bounded maintenance work. Atom configuration requires 1-32 lowercase alphanumeric/hyphen characters, with alphanumeric ends. |
+| `ATLAS_DRAIN_DAILY_USD` | `2` | Atlas UTC daily budget estimate; cap is floor(budget / 0.30), six by default. Set to match the upstream budget. Invalid budget can disable submissions. |
+| `ATLAS_HERMES_CLI` | Unset | Absolute path to trusted Hermes executable for stale-page repair. |
+| `ATLAS_HERMES_HOME` | Unset | Optional absolute Hermes home passed to the repair subprocess. |
 
-| Variable | Type | Default | Required | Behavior | Source |
-|----------|------|---------|----------|----------|--------|
-| `GBRAIN_MCP_URL` | HTTP(S) URL | `http://127.0.0.1:4320/mcp` | No | Trusted Streamable HTTP MCP wrapper endpoint exposing `gbrain_*` tools | `server/gbrain.mjs:14-23` |
-| `PORT` | string parsed as number | `4318` | No | Loopback HTTP port; host remains `127.0.0.1` | `server/index.mjs:66-68` |
+Sources: [startup](../../server/index.mjs), [MCP adapter](../../server/gbrain.mjs), [settings](../../server/settings.mjs), [budget](../../server/drain-health.mjs), [atom drain](../../server/atom-drain.mjs) and [repair](../../server/stale-page-repair.mjs).
 
-The MCP wrapper manages its own GBrain configuration outside Atlas. `GBRAIN_MCP_URL` does not affect live graph loading: graph pages and links always use the local GBrain stdio pool. Configure the local CLI and the wrapper for the same intended brain. Do not place credentials in this application's documentation or source.
+## Transport and settings
 
-## Configuration Files
+- Settings defaults to HTTP when the file is absent. A switch probes candidate stats first, saves the selected transport atomically and retires the previous stdio client after its active readers leave. Busy writes, maintenance, automatic extraction and another switch can block switching. Connectivity alone does not establish that the CLI and wrapper point to the same brain.
+- The settings file must be a regular, user-owned file at most 1 KiB with no group/other permissions. Atlas rejects a symlink at the file itself, writes private temporary files and atomically renames them.
+- General reads follow the selected transport. Canvas graph/stream/link retry always use the local stdio pool. Native stdio and model commands have installation-specific executable, working directory and environment constants in source. No runtime setting overrides those constants.
+- Direct startup trusts the exact default wrapper URL for privileged operations. Trusted HTTP disables redirects. Integration fixtures inject their own trusted loopback URL and subprocess stubs. The upstream grant and tool catalog can impose additional limits. Stdio restricts tools to a read allowlist and Atlas blocks HTTP-only actions in that mode.
+- Model writes allow only `litellm:openai/gpt-6-luna` and `litellm:openai/gpt-6.1-sol`. Atlas uses the fixed CLI to read, optionally set, and verify `models.default` by exact readback. The settings file stores transport selection, while model configuration belongs to GBrain.
 
-- `proxy.conf.json`: Angular dev server forwards `/api` to `http://127.0.0.1:4318`, with `secure: false`. Update this file if running the backend on another port while using `npm run dev`. Source: `proxy.conf.json:1-6`, `package.json:7`.
-- `angular.json`: the application builds from `src/main.ts`, copies assets from `public/`, uses `src/styles.css`, defaults to a production build and a development serve target, and has production size budgets and output hashing. Source: `angular.json:40-92`.
-- `package.json`: scripts and dependency declarations; the package manager field is `npm@12.1.0`. Source: `package.json:4-37`.
-- `.prettierrc` and `.editorconfig`: editor/formatting rules, not runtime settings. Sources: `.prettierrc:1-12`, `.editorconfig:1-17`.
+## Build and proxy
 
-No configuration schema contracts or runtime config-file parser were found. Browser filters, focus and zoom are in-memory signals rather than a persisted configuration file. Source: `src/app/app.ts:20-33,105-109`.
+[Angular configuration](../../angular.json) selects production optimization, output hashing and bundle budgets by default; development builds enable source maps. [Dev proxy](../../proxy.conf.json) forwards HTTP `/api` and WS `/api/ws` to port 4318. A different backend port requires matching proxy targets for dev use. The browser's System/Dark/Light choice is saved locally when explicitly selected. Graph and inspector state are session UI state.
 
-## Validation Rules
-
-| Setting | Implemented rule | Failure behavior |
-|---------|------------------|------------------|
-| `GBRAIN_MCP_URL` | Parsed as a URL and restricted to HTTP(S) | Invalid URL, unreachable wrapper, or missing GBrain tools cause affected API requests to fail with 502 (`server/gbrain.mjs:14-39`, `server/index.mjs:61-64`) |
-| `PORT` | Parsed with `Number(process.env.PORT || 4318)`; no explicit range validation | Invalid/unavailable port can prevent server startup; no custom validation error is defined (`server/index.mjs:66-68`) |
-
-`/api/graph` and `/api/graph/links` query parameters also have runtime validation, but they are HTTP request inputs, not environment configuration. See [functional-requirements.md](functional-requirements.md).
-
-## Deployment Profiles
-
-`angular.json` defines production and development build/serve configurations. Production enables script/style optimization, build budgets and output hashing; development disables optimization and enables source maps. `npm run build` uses the production build by default, while `npm run dev` invokes the Angular development server (its serve default is development). These profiles do not change the Express bind address or the proxy's configured target. Sources: `angular.json:56-92`, `package.json:7-10`, `server/index.mjs:66-68`.
-
-There is no staging/production infrastructure profile or server-side authentication configuration in this repository. Do not expose the service publicly; see [deployment-guide.md](deployment-guide.md).
+See [deployment](deployment-guide.md) and [API guards](api-reference.md#shared-guards-and-outcomes).

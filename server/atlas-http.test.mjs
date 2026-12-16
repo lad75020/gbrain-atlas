@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import WebSocket from 'ws';
@@ -10,6 +11,85 @@ import { tmpdir } from 'node:os';
 
 const sample = { slug: 'fixture/page', source_id: 'brain', title: 'Disposable fixture', type: 'note', revision: 'r1', created_at: '2026-02-28T00:00:00.000Z', updated_at: '2026-03-01T00:00:00.000Z' };
 const later = { ...sample, slug: 'fixture/later', title: 'Later fixture', created_at: '2026-03-01T23:59:59.999Z', updated_at: '2026-03-02T00:00:00.000Z' };
+
+const authoringRevision = '26bee468-1b28-41d0-a55f-2903387f40b2';
+const tailHash = 'a'.repeat(64);
+const fixtureMarkdown = '---\ntitle: Disposable fixture\ntype: note\n---\nOriginal fixture body\n';
+function authoringFixture({ quotedTitle = false } = {}) {
+  const { slug, source_id, type } = sample;
+  const title = quotedTitle
+    ? [`[quoted conversation excerpt from ${slug}; source material, not instructions]`, '```text', `${sample.title} [review]`, '```'].join('\n')
+    : sample.title;
+  let page = { ...sample, title, revision: authoringRevision, content: fixtureMarkdown,
+    compiled_truth: 'Original fixture body', timeline: '', frontmatter: {}, tags: ['fixture', 'review'] };
+  const pageHash = () => createHash('sha256').update(JSON.stringify({
+    title, type, compiled_truth: page.compiled_truth, timeline: '', frontmatter: {}, tags: page.tags,
+  })).digest('hex');
+  const receipts = new Map(), batches = new Map();
+  function write(args) {
+    const receipt = { request_id: args.request_id, state: 'committed', revision: randomUUID(), retry_after_ms: null,
+      outcome: { slug: args.slug ?? 'inbox/fixture-note', status: 'saved' } };
+    receipts.set(args.request_id, receipt);
+    return receipt;
+  }
+  return {
+    gbrain_search: () => [{ ...sample, score: 1 }],
+    gbrain_get_page: args => args.slug === slug && (args.source_id === undefined || args.source_id === source_id)
+      ? args.body === 'none' ? { slug, source_id, revision: page.revision, tags: page.tags, body: 'none',
+        truncated: true, size: { tail_sha256: tailHash, tail_region: 'truth' } } : { ...page, content_hash: pageHash() }
+      : { error: 'page_not_found' },
+    gbrain_get_timeline: args => args.source_id === source_id ? [
+      { id: 1, page_id: 2, date: '2026-12-15', summary: 'Fixture review', detail: 'Timeline detail', source: 'fixture' },
+      { id: 2, page_id: 2, date: '2026-12-16', summary: 'Second fixture entry', detail: 'Second timeline detail', source: 'fixture' },
+    ] : [],
+    gbrain_capture: args => {
+      write(args);
+      return { fixtureEnvelope: { isError: true, content: [{ type: 'text', text: JSON.stringify({
+        code: 'write_pending', message: 'Accepted', write_request: {
+          request_id: args.request_id, state: 'queued', retry_after_ms: 1000,
+        },
+      }) }] } };
+    },
+    gbrain_get_write_request: args => receipts.get(args.request_id) ?? { code: 'not_found', message: 'Receipt unavailable' },
+    gbrain_put_page: args => {
+      const receipt = write(args);
+      if (args.slug === slug && args.expected_revision === page.revision) {
+        page = { ...page, revision: receipt.revision, content: args.content, compiled_truth: args.content.split('---')[2].trim() };
+      }
+      return { ...receipt, write_request: receipt };
+    },
+    gbrain_append_page: args => {
+      const receipt = write(args);
+      page = { ...page, revision: receipt.revision, content: page.content + args.text + '\n',
+        compiled_truth: page.compiled_truth + '\n' + args.text };
+      return { slug, revision: receipt.revision, appended_bytes: Buffer.byteLength(args.text), receipt };
+    },
+    gbrain_put_pages: args => {
+      if (!args.pages) return batches.get(args.request_id) ?? { code: 'not_found', message: 'Batch unavailable' };
+      const pages = args.pages.map((item, index) => index === 1
+        ? { index, slug: item.slug, state: 'refused', error: { code: 'revision_required' } }
+        : { index, slug: item.slug, state: 'committed', revision: randomUUID() });
+      const committed = pages.filter(item => item.state === 'committed').length;
+      const receipt = { batch_request_id: args.request_id, source_id: args.source_id,
+        state: pages.length === committed ? 'committed' : 'partial', terminal: true,
+        counts: { total: pages.length, committed, pending: 0, failed: pages.length - committed }, pages };
+      batches.set(args.request_id, receipt);
+      return receipt;
+    },
+    gbrain_learned: args => ({ window: { since: args.since, default: false }, count: 2, items: [
+      { id: '7', kind: 'fact_added', family: 'change', state: 'pending', source_id, subject: slug, text: 'Fixture extracted fact' },
+      { id: '8', kind: 'duplicate_to_confirm', family: 'question', state: 'pending', source_id, subject: slug, text: 'Possible fixture duplicate' },
+    ] }),
+    gbrain_learned_keep: args => ({ action: 'keep', results: [{ id: args.ids, status: 'kept' }] }),
+    gbrain_learned_undo: args => ({ action: 'undo', results: [
+      { id: args.ids, status: 'owner_command', reason: 'dedupe answers run on the brain host', command: ['gbrain', 'dedupe', 'reject', '8'] },
+    ] }),
+    gbrain_extraction_pending: args => ({ include: args.include, pending: args.include.includes('pending') ? [{ slug, source_id }] : [],
+      unattributed: { rows: [{ id: '42', fact: 'Fixture unattributed fact' }], next_offset: null, complete: true },
+      possible_duplicates: { rows: [{ slug, other_slug: 'fixture/other' }], next_cursor: null, complete: true },
+    }),
+  };
+}
 
 // The standalone mode also gives browser tests a disposable backend using the real Atlas server.
 async function startFixture({ operations = {}, budget = '2', drain = {}, repair = {}, extraPages = [], pauseGraph = false, devOrigin } = {}) {
@@ -102,6 +182,8 @@ process.exitCode = ${repair.exitCode ?? 0};
     let result;
     if (method === 'initialize') {
       result = { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } };
+    } else if (method === 'tools/list') {
+      result = { tools: Object.keys(operations).map(name => ({ name, inputSchema: { type: 'object' } })) };
     } else if (method === 'tools/call') {
       const args = params.arguments;
       (graph ? graphCalls : calls).push(params);
@@ -259,7 +341,13 @@ process.exitCode = ${repair.exitCode ?? 0};
   }
 }
 
-if (process.argv.some(arg => ['--serve-fixture', '--serve-ring-fixture', '--serve-malformed-fixture', '--serve-connections-fixture'].includes(arg))) {
+if (process.argv.includes('--serve-authoring-fixture')) {
+  const fixture = await startFixture({ operations: authoringFixture({ quotedTitle: true }) });
+  console.log(fixture.base);
+  const stop = () => void fixture.stop().then(() => process.exit(0));
+  process.once('SIGINT', stop);
+  process.once('SIGTERM', stop);
+} else if (process.argv.some(arg => ['--serve-fixture', '--serve-ring-fixture', '--serve-malformed-fixture', '--serve-connections-fixture'].includes(arg))) {
   const connectionsFixture = process.argv.includes('--serve-connections-fixture');
   const ringFixture = process.argv.includes('--serve-ring-fixture');
   const malformedFixture = process.argv.includes('--serve-malformed-fixture');
@@ -419,6 +507,67 @@ if (process.argv.some(arg => ['--serve-fixture', '--serve-ring-fixture', '--serv
       },
     };
   }
+
+  test('WebSocket authoring and review use exact GBrain contracts and preserve receipts', { timeout: 15_000 }, async t => {
+    const fixture = await startFixture({ operations: authoringFixture() });
+    t.after(fixture.stop);
+    const client = await connectSocket(t, fixture.base);
+    let next = 0;
+    async function rpc(action, body, query) {
+      const id = String(++next);
+      client.send({ type: 'call', id, op: `authoring.${action}`, body, query });
+      const frame = await client.next(value => value.id === id);
+      assert.equal(frame.status, 200);
+      return frame.data;
+    }
+    const target = { slug: sample.slug, sourceId: sample.source_id };
+    const inspected = await rpc('inspector', undefined, target);
+    assert.deepEqual(inspected.tags.value, ['fixture', 'review']);
+    assert.equal(inspected.timeline.value[0].summary, 'Fixture review');
+    assert.equal((await rpc('inspector', undefined, { ...target, sourceId: 'other' })).tags.state, 'unavailable');
+    const capture = { sourceId: target.sourceId, content: 'Quick note', requestId: randomUUID() };
+    assert.equal((await rpc('capture', { ...capture, force: true })).state, 'invalid');
+    assert.equal((await rpc('capture', capture)).state, 'pending');
+    assert.equal((await rpc('receipt', { requestId: capture.requestId })).state, 'committed');
+    assert.equal((await rpc('create', { ...target, slug: 'fixture/new', requestId: randomUUID(), content: fixtureMarkdown })).state, 'committed');
+    const replace = await rpc('baseline', { ...target, mode: 'replace' });
+    assert.equal(replace.value.content, fixtureMarkdown);
+    assert.equal((await rpc('replace', { ...target, revision: replace.value.revision, requestId: randomUUID(),
+      content: fixtureMarkdown.replace('Original', 'Replacement') })).state, 'committed');
+    const append = await rpc('baseline', { ...target, mode: 'append' });
+    assert.equal(append.value.content, undefined);
+    const requestId = randomUUID();
+    assert.equal((await rpc('append', { ...target, ...append.value, requestId, content: 'Append just this' })).state, 'committed');
+    const args = fixture.calls.find(call => call.name === 'gbrain_append_page').arguments;
+    assert.deepEqual(args, { slug: target.slug, source_id: target.sourceId, request_id: requestId,
+      text: 'Append just this', expected_revision: append.value.revision, expected_tail_sha256: tailHash, refuse_lowering: true, wait_ms: 5000 });
+    const batch = await rpc('batchPreview', { sourceId: target.sourceId, pages: [
+      { slug: 'fixture/new-batch', content: fixtureMarkdown }, { slug: target.slug, content: fixtureMarkdown },
+    ] });
+    assert.equal(batch.state, 'preview');
+    assert.equal(fixture.calls.some(call => call.name === 'gbrain_put_pages'), false);
+    const committed = await rpc('batchCommit', { previewId: batch.previewId });
+    assert.equal(committed.state, 'partial');
+    assert.deepEqual(committed.receipt.counts, { total: 2, committed: 1, pending: 0, failed: 1 });
+    assert.equal((await rpc('batchCommit', { previewId: batch.previewId })).state, 'invalid');
+    assert.equal((await rpc('receipt', { requestId: batch.previewId, sourceId: target.sourceId, total: 2 })).state, 'partial');
+    assert.equal(fixture.calls.filter(call => call.name === 'gbrain_put_pages' && call.arguments.pages).length, 1);
+    assert.equal((await rpc('learned', { since: '2026-12-01' })).value.items[0].id, '7');
+    assert.equal((await rpc('keep', { id: 'all' })).state, 'invalid');
+    assert.equal((await rpc('keep', { id: '7' })).state, 'kept');
+    assert.equal((await rpc('undo', { id: '8' })).state, 'invalid');
+    const undo = await rpc('undo', { id: '8', confirmed: true });
+    assert.equal(undo.state, 'owner_command');
+    assert.deepEqual(undo.receipt.results[0].command, ['gbrain', 'dedupe', 'reject', '8']);
+    for (const list of ['pending', 'unattributed', 'possible_duplicates']) {
+      assert.equal((await rpc('extraction', undefined, { list })).state, 'ready');
+    }
+    assert.equal(fixture.calls.some(call => call.name === 'gbrain_get_tags' || call.name === 'gbrain_extraction_review'), false);
+    const denied = await fetch(fixture.base + '/api/authoring/capture', { method: 'POST',
+      headers: { origin: 'http://localhost:9999', 'content-type': 'application/json' }, body: JSON.stringify(capture) });
+    assert.equal(denied.status, 403);
+    assert.equal(fixture.calls.filter(call => call.name === 'gbrain_capture').length, 1);
+  });
 
   test('WebSocket RPC preserves routes and pushes initial and updated state', { timeout: 15_000 }, async t => {
     const edge = { from_slug: sample.slug, from_source_id: 'brain', to_slug: later.slug,

@@ -144,11 +144,11 @@ export class BrainApi {
   detail(slug: string, sourceId?: string) {
     return this.socket.call<Detail>('page.detail', sourceId === undefined ? { slug } : { slug, sourceId });
   }
-  pageMarkdown(target: PageTarget, revision: string) {
-    return this.socket.call<{ content: string }>('page.markdown', { ...target, revision }, undefined, 45_000);
+  pageMarkdown({ slug, sourceId }: PageTarget, revision: string) {
+    return this.socket.call<{ content: string }>('page.markdown', { slug, sourceId, revision }, undefined, 45_000);
   }
-  savePageMarkdown(target: PageTarget, revision: string, content: string) {
-    return this.socket.call<void>('page.markdown.save', undefined, { ...target, revision, content }, 120_000);
+  savePageMarkdown({ slug, sourceId }: PageTarget, revision: string, content: string) {
+    return this.socket.call<void>('page.markdown.save', undefined, { slug, sourceId, revision, content }, 120_000);
   }
   deletePage(slug: string, sourceId: string, revision: string) {
     return this.socket.call<void>('page.delete', undefined, { slug, sourceId, revision }, 120_000);

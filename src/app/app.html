@@ -1,6 +1,11 @@
 <div class="shell" [attr.data-theme]="effectiveTheme()">
   <aside class="sidebar" aria-label="Knowledge navigation">
     <div class="brand"><span class="brand-mark">✳</span><span>gbrain<span class="brand-light"> / atlas</span></span></div>
+    <div class="page-actions">
+      <button type="button" class="outline history-button" aria-label="Write to GBrain" aria-haspopup="dialog" title="Write to GBrain" (click)="authoring.open()">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m4 16-.5 4.5L8 20 20 8l-4-4L4 16Zm10-10 4 4" /></svg>
+      </button>
+    </div>
     <app-operations-health #health [malformedReview]="malformedReview()" />
     @if (health.hasReviewableMalformed()) {
       <button class="outline" type="button" (click)="openMalformed(malformedDialog)">Review malformed items</button>
@@ -302,6 +307,11 @@
         <button type="button" class="outline history-button" aria-label="Version history" title="Version history" (click)="openVersionHistory()" [disabled]="!canOpenVersionHistory()">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4v5h5M3 9a9 9 0 1 1 0 6m9-7v5l3 2" /></svg>
         </button>
+        @if (!detailLoading() && detail(); as item) {
+          <button type="button" class="outline history-button" aria-label="Write to selected page" aria-haspopup="dialog" title="Write to selected page" (click)="authoring.open('append', item.page)">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m4 16-.5 4.5L8 20 20 8l-4-4L4 16Zm10-10 4 4" /></svg>
+          </button>
+        }
         @if (detail()?.revision && selected() === detail()?.page?.slug && !detailLoading()) {
           @if (reviewing()) {
             <button type="button" class="outline" aria-label="Edit page" title="Edit page" (click)="beginEdit()" [disabled]="editBusy() || deleting() || draft() !== null">
@@ -322,24 +332,9 @@
     @if (editBusy()) { <div class="inspector-status" role="status">{{ draft() === null ? 'Opening Markdown…' : 'Saving page…' }}</div> }
     @if (detailLoading()) { <div class="empty-inspector" role="status"><span class="spinner" aria-hidden="true"></span> Loading page…</div> }
     @else if (detail(); as item) {
-      <div class="inspector-content"><div class="page-type"><span class="type-dot" [style.background]="typeColor(item.page.type)"></span>{{ item.page.type }}</div><h2>{{ item.page.title }}</h2><div class="slug">{{ item.page.slug }}</div>
+      <div class="inspector-content"><div class="page-type"><span class="type-dot" [style.background]="typeColor(item.page.type)"></span>{{ item.page.type }}</div><h2>{{ inspectorTitle(item.page.title, item.page.slug) }}</h2><div class="slug">{{ item.page.slug }}</div>
         <div class="meta"><div><span>Source</span><strong>{{ item.page.sourceId }}</strong></div><div><span>Created (UTC)</span><strong>{{ item.page.createdAt ? (item.page.createdAt | date:'mediumDate':'UTC') : 'Unknown' }}</strong></div><div><span>Updated (UTC)</span><strong>{{ item.page.updatedAt ? (item.page.updatedAt | date:'mediumDate':'UTC') : 'Unknown' }}</strong></div></div>
-        @if (item.page.tags.length) {
-          <div class="section-heading">TAGS</div>
-          <div class="tags">
-            @if (item.page.tags.length > 1) {
-              <button type="button" class="outline history-button" aria-label="Previous tag" title="Previous tag" (click)="navigateTag(-1)" [disabled]="tagIndex() === 0">
-                <span aria-hidden="true">←</span>
-              </button>
-            }
-            <span class="tag" aria-live="polite">{{ item.page.tags[tagIndex()] }}</span>
-            @if (item.page.tags.length > 1) {
-              <button type="button" class="outline history-button" aria-label="Next tag" title="Next tag" (click)="navigateTag(1)" [disabled]="tagIndex() >= item.page.tags.length - 1">
-                <span aria-hidden="true">→</span>
-              </button>
-            }
-          </div>
-        }
+        <app-page-structure [target]="item.page" />
         @if (draft() !== null) {
           <form class="page-editor" (ngSubmit)="saveEdit()">
             <label for="page-markdown">Page Markdown</label>
@@ -410,5 +405,6 @@
       </div>
     } @else { <div class="empty-inspector"><div class="empty-symbol">✳</div><h2>Nothing selected</h2><p>Choose a page to see its memory, details, and connections.</p></div> }
   </aside>
+  <app-authoring #authoring (changed)="authoringChanged($event)" />
   <app-page-recovery #recovery (restored)="pageRestored()" />
 </div>

@@ -1,0 +1,22 @@
+dialog {
+  background: Canvas;
+  color: CanvasText;
+  width: min(42rem, calc(100% - 2rem));
+  max-height: 85dvh;
+  box-sizing: border-box;
+  overflow: auto;
+  border: 1px solid GrayText;
+  border-radius: .5rem;
+  padding: 1.25rem;
+}
+dialog::backdrop { background: #0009; }
+header { display: flex; justify-content: space-between; align-items: start; gap: 1rem; }
+h2 { margin-top: 0; }
+fieldset, section, article { margin-block: 1rem; }
+fieldset { min-inline-size: 0; }
+label { display: block; margin-block: .5rem; }
+input, select, button { max-inline-size: 100%; box-sizing: border-box; }
+textarea { display: block; width: 100%; box-sizing: border-box; }
+button { margin: .2rem .3rem .2rem 0; }
+pre, .verbatim { white-space: pre-wrap; overflow-wrap: anywhere; }
+article { border-top: 1px solid GrayText; }

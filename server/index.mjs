@@ -18,6 +18,7 @@ import { listTrash, matchesPage, pageHistory } from './page-recovery.mjs';
 import { rankHubs, traverse, validGraphSlug } from './connections.mjs';
 import { createProjectDiscovery } from './project-discovery.mjs';
 import { scanLiteral, semanticSearch } from './search.mjs';
+import { createAuthoring, extractionReview, inspectPage, learnedReview, pageBaseline } from './authoring.mjs';
 
 const app = express();
 app.disable('x-powered-by');
@@ -233,6 +234,33 @@ let atomDrain;
 let stalePageRepair;
 let http;
 let discovery;
+let authoring, trustedAuthoring;
+
+operation('authoring.inspector', 'get', '/api/authoring/inspector', route((req, res) =>
+  settings.readBrain(async brain => res.json(await inspectPage(brain, req.query, req.signal)))));
+operation('authoring.extraction', 'get', '/api/authoring/extraction', route((req, res) =>
+  settings.readBrain(async brain => res.json(await extractionReview(brain, req.query, req.signal)))));
+
+const authoringBody = 1024 * 1024;
+for (const [action, path] of Object.entries({
+  baseline: 'baseline', capture: 'capture', create: 'create', replace: 'replace', append: 'append',
+  batchPreview: 'batch-preview', batchCommit: 'batch-commit', receipt: 'receipt',
+  learned: 'learned', keep: 'keep', undo: 'undo',
+})) {
+  operation(`authoring.${action}`, 'post', `/api/authoring/${path}`, {
+    middleware: [requireLocalWrite, express.json({ limit: authoringBody, inflate: false })], maxBody: authoringBody,
+  }, httpWrite(async (req, res) => {
+    if (!trustedAuthoring) return res.status(403).json({ error: 'Authoring and learning decisions require Atlas’s trusted loopback GBrain HTTP endpoint.' });
+    if (!req.body || Array.isArray(req.body) || typeof req.body !== 'object') {
+      return res.status(400).json({ error: 'Expected a JSON object' });
+    }
+    const result = action === 'baseline' ? await pageBaseline(http, req.body, req.signal)
+      : action === 'learned' ? await learnedReview(http, req.body)
+      : await authoring.mutate(action, req.body, req.signal);
+    if (['committed', 'partial', 'pending', 'kept', 'undone', 'answered'].includes(result.state)) invalidateHealth();
+    res.json(result);
+  }), operationError('Invalid authoring request'));
+}
 
 operation('settings.transport', 'get', '/api/settings/transport', (_req, res) => res.json(settings.transport()));
 operation('settings.model', 'get', '/api/settings/model', route(async (_req, res) => res.json(await settings.modelSettings())));
@@ -487,6 +515,8 @@ export function startAtlas({ trustedOperationsMcpUrl = defaultMcpUrl, stdio, gra
   const interlock = createDrainInterlock(() => changed('drain'));
   const autoDrainEnabled = () => atomDrain.autoStatus().enabled;
   http = createGBrainClient({ url, trustedMcpUrl: trustedMcp ? trustedOperationsMcpUrl : undefined });
+  trustedAuthoring = trustedMcp;
+  authoring = createAuthoring(http);
   settings = createSettings({
     http, budget: process.env.ATLAS_DRAIN_DAILY_USD,
     maintenanceBusy: () => Boolean(interlock.owner), autoDrainEnabled,

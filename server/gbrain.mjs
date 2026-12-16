@@ -23,11 +23,13 @@ export function nativeTransport() {
 const stdioReads = new Set([
   'get_stats', 'list_pages', 'get_page', 'get_links', 'get_backlinks', 'search', 'search_exact', 'query', 'rank_entities',
   'get_brain_identity', 'get_health', 'get_status_snapshot', 'run_doctor',
-  'get_job_stats', 'list_jobs', 'quarantine_list',
+  'get_job_stats', 'list_jobs', 'quarantine_list', 'get_timeline', 'extraction_pending',
 ]);
 
-const incompleteResponse = result => [
-  result, result._meta, result.structuredContent, ...(result.content ?? []).map(item => item._meta),
+const incompleteResponse = (result, allowBodyOmission = false) => [
+  result, result._meta, ...(result.content ?? []).map(item => item._meta),
+  ...(allowBodyOmission && (result.structuredContent?.result ?? result.structuredContent)?.body === 'none'
+    ? [] : [result.structuredContent]),
 ].some(value => value?.truncated === true || value?.has_more === true);
 
 function decode(result, native, name) {
@@ -92,6 +94,7 @@ function httpTransport(url, trustedMcpUrl) {
 
 export function createGBrainClient({ url, trustedMcpUrl, stdio } = {}) {
   let connection;
+  const connected = () => connection ??= connect().catch(error => { connection = undefined; throw error; });
   async function connect() {
     const client = new Client({ name: 'gbrain-atlas', version: '1.0.0' });
     const transport = stdio ? stdio() : httpTransport(url ?? configuredMcpUrl(), trustedMcpUrl);
@@ -104,16 +107,47 @@ export function createGBrainClient({ url, trustedMcpUrl, stdio } = {}) {
     }
   }
 
+  function lostSession(client, error) {
+    return error.code === ErrorCode.ConnectionClosed ||
+      (error instanceof StreamableHTTPError && error.code === 404 && client.transport?.sessionId);
+  }
+  async function releaseConnection(pending, client) {
+    if (connection !== pending) return;
+    connection = undefined;
+    await client.close().catch(() => {});
+  }
+
   return {
-    async call(name, args = {}, { signal, strict = false, rejectIncomplete = Boolean(signal), timeout = 45000 } = {}) {
+    async tools({ signal } = {}) {
+      signal?.throwIfAborted();
+      const pending = connected();
+      const client = await pending;
+      const names = new Set();
+      const prefix = stdio ? '' : 'gbrain_';
+      let cursor;
+      try {
+        for (let pageNumber = 0; pageNumber < 32; pageNumber++) {
+          const page = await client.listTools(cursor ? { cursor } : {}, { timeout: 5000, signal });
+          for (const tool of page.tools) {
+            if (tool.name.startsWith(prefix)) names.add(tool.name.slice(prefix.length));
+          }
+          cursor = page.nextCursor;
+          if (!cursor) return names;
+        }
+      } catch (error) {
+        if (lostSession(client, error)) await releaseConnection(pending, client);
+        throw error;
+      }
+      throw new Error('Unexpected GBrain tool catalog size');
+    },
+    async call(name, args = {}, { signal, strict = false, toolEnvelope = false, allowBodyOmission = false, rejectIncomplete = Boolean(signal), timeout = 45000 } = {}) {
       if (stdio && !stdioReads.has(name)) throw new Error('Tool unavailable over Atlas stdio');
       const timing = atlasPerformance.mcp(stdio ? 'stdio' : 'http', name);
       let phase = 'connect', started = performance.now();
       let connectMs = 0, rpcMs = 0, decodeMs = 0, outcome = 'error';
       try {
         signal?.throwIfAborted();
-        connection ??= connect().catch(error => { connection = undefined; throw error; });
-        const pending = connection;
+        const pending = connected();
         const client = await pending;
         connectMs = performance.now() - started;
         phase = 'rpc';
@@ -123,24 +157,28 @@ export function createGBrainClient({ url, trustedMcpUrl, stdio } = {}) {
         try {
           result = await client.callTool({ name: stdio ? name : `gbrain_${name}`, arguments: args }, undefined, { timeout, signal });
         } catch (error) {
-          const lostSession = error.code === ErrorCode.ConnectionClosed ||
-            (error instanceof StreamableHTTPError && error.code === 404 && client.transport?.sessionId);
-          if (lostSession) outcome = 'session_lost';
-          if (connection === pending && lostSession) {
-            connection = undefined;
-            await client.close().catch(() => {});
+          if (lostSession(client, error)) {
+            outcome = 'session_lost';
+            await releaseConnection(pending, client);
           }
           throw error;
         }
         rpcMs = performance.now() - started;
         phase = 'decode';
         started = performance.now();
-        if ((rejectIncomplete || strict) && incompleteResponse(result)) {
+        if ((rejectIncomplete || strict) && incompleteResponse(result, allowBodyOmission)) {
           outcome = 'incomplete';
           if (strict) throw new Error('Incomplete GBrain response');
           return null;
         }
-        const value = decode(result, Boolean(stdio), name);
+        let value;
+        if (toolEnvelope) {
+          // GBrain returns typed refusals (including admitted write_pending) as JSON in the first block.
+          const first = result.content?.find(block => block.type === 'text');
+          value = result.isError
+            ? JSON.parse(first?.text) : result.structuredContent?.result ?? result.structuredContent ?? JSON.parse(first?.text);
+          if (result.isError && !value?.error && !value?.code) throw new Error('Invalid GBrain error envelope');
+        } else value = decode(result, Boolean(stdio), name);
         outcome = 'ok';
         return value;
       } catch (error) {

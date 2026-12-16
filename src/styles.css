@@ -1,1 +1,5 @@
 :root{font-family:Inter,ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#eaf0f2;background:#0e151d;font-synthesis:none}*{box-sizing:border-box}body{margin:0}button,input,select{font:inherit}button{cursor:pointer}button:disabled{opacity:.4;cursor:not-allowed}button:focus-visible,input:focus-visible,select:focus-visible,[role=button]:focus-visible{outline:2px solid #95dec7;outline-offset:3px}
+.inspector .section-heading{font-size:10px;color:#8a9da8;letter-spacing:1.5px;font-weight:700;margin:28px 0 13px}
+[data-theme=light] .inspector .section-heading{color:#526b73}
+.inspector :is(.memory-text,app-page-structure p,.browser-item){font-size:11px;line-height:1.65;color:#b3c4c6}
+[data-theme=light] .inspector :is(.memory-text,app-page-structure p,.browser-item){color:#365760}
