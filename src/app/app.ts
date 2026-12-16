@@ -7,6 +7,7 @@ import { OperationsHealth } from './operations-health';
 import { Settings } from './settings';
 import { PageRecovery } from './page-recovery';
 import { arrangeGraph } from './graph-layout';
+import { GraphPan } from './graph-pan';
 import { arrangeHubOverview } from './hub-layout';
 import { historyTarget, recordPage, replayPage, type InspectorHistory } from './inspector-history';
 import { createNodeColors } from './node-colors';
@@ -36,7 +37,7 @@ function savedTheme(): ThemePreference {
 
 @Component({
   selector: 'app-root',
-  imports: [DatePipe, NgTemplateOutlet, FormsModule, OperationsHealth, Settings, PageRecovery],
+  imports: [DatePipe, NgTemplateOutlet, FormsModule, OperationsHealth, Settings, PageRecovery, GraphPan],
   templateUrl: './app.html',
   styleUrl: './app.css',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -58,6 +59,7 @@ export class App implements OnInit {
   readonly activeTab = signal<AtlasTab>('hubs');
   readonly focusedTab = signal<AtlasTab>('hubs');
   private readonly recovery = viewChild.required(PageRecovery);
+  private readonly graphPan = viewChild(GraphPan);
   readonly ranked = signal<RankedHubs | null>(null);
   readonly rankedError = signal('');
   readonly rankedScope = signal('project');
@@ -515,6 +517,7 @@ export class App implements OnInit {
     });
   }
   reset() {
+    this.graphPan()?.reset();
     this.scale.set(1); this.focused.set(false); this.linksOnly.set(false);
     this.showAllLinks.set(false);
     const typeChanged = this.type() !== 'All pages';
@@ -540,9 +543,9 @@ export class App implements OnInit {
 
   loadConnections(target: PageTarget) {
     this.clearConnections();
-    const options: Record<string, string> = {
-      mode: this.connectionMode(), direction: this.connectionDirection(), depth: this.connectionDepth(),
-    };
+    const mode = this.connectionMode();
+    const options: Record<string, string> = { mode, direction: this.connectionDirection() };
+    if (mode === 'connected') options['depth'] = this.connectionDepth().trim() || '1';
     if (this.connectionFilter() === 'untyped') options['linkType'] = '';
     if (this.connectionFilter() === 'exact') options['linkType'] = this.connectionType().trim();
     this.connectionBusy.set(true);

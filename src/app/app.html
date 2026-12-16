@@ -193,12 +193,13 @@
         @else if (!shown().pages.length) { <div class="canvas-state">No pages in this view. {{ graphView() === 'exact' ? 'Try another date range or page type.' : 'Try another page type.' }}</div> }
         @else {
           <div class="graph-scroll">
-          <svg class="graph" [attr.viewBox]="layout().viewBox"
+          <svg class="graph" [atlasGraphPan]="graphView() === 'exact'" #graphPan="atlasGraphPan" [attr.viewBox]="layout().viewBox"
             [style.width.px]="layout().width > 1000 ? layout().width * scale() : null"
             [style.height.px]="layout().height > 680 ? layout().height * scale() : null"
-            role="group" aria-label="Interactive memory graph. Scroll to explore a larger graph. Tab to nodes and press Enter to inspect.">
+            role="group" [attr.aria-label]="'Interactive memory graph. ' + (graphView() === 'exact' ? 'Drag to pan. ' : '') + 'Scroll to explore a larger graph. Tab to nodes and press Enter to inspect.'">
             <defs><pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle class="graph-dot" cx="1" cy="1" r="1" /></pattern><marker id="edge-arrow" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path class="edge-arrow" d="M0 0 L8 4 L0 8 Z" /></marker></defs>
             <rect [attr.x]="(1000 - layout().width) / 2" [attr.y]="(680 - layout().height) / 2" [attr.width]="layout().width" [attr.height]="layout().height" fill="url(#dots)" />
+            <g [attr.transform]="graphPan.transform()">
             <g [attr.transform]="layout().width > 1000 ? null : 'translate(' + (500 - 500 * scale()) + ' ' + (340 - 340 * scale()) + ') scale(' + scale() + ')'">
               @for (guide of overview()?.guides ?? []; track guide.label) {
                 <g>
@@ -219,6 +220,7 @@
                 </g>
               }
 
+            </g>
             </g>
           </svg>
           </div>

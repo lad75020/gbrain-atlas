@@ -92,31 +92,37 @@ app.get('/api/graph/ranked-hubs', brainRoute(async (req, res, { call }) => {
 
 app.get(['/api/page/connections', '/api/page/connections/stream'], brainRoute(async (req, res, { call }) => {
   const { slug, sourceId, depth = '1', direction = 'both', mode = 'connected', linkType } = req.query;
-  const levels = depth === 'all' ? Infinity : Number(depth);
-  if (!validGraphSlug(slug) || !validSource(sourceId) ||
-      (depth !== 'all' && (typeof depth !== 'string' || !/^\d+$/.test(depth) || !Number.isSafeInteger(levels) || levels < 1)) ||
-      !['incoming', 'outgoing', 'both'].includes(direction) || !['connected', 'descendants'].includes(mode) ||
-      (linkType !== undefined && (typeof linkType !== 'string' || linkType.length > 128))) {
-    return res.status(400).json({ error: 'Invalid traversal scope.' });
+  const streaming = req.path.endsWith('/stream');
+  const levels = mode === 'descendants' || depth === 'all' ? Infinity : typeof depth === 'string' ? Number(depth) : NaN;
+  const invalidDepth = mode === 'connected' && depth !== 'all' &&
+    (typeof depth !== 'string' || !/^\d+$/.test(depth) || !Number.isSafeInteger(levels) || levels < 1);
+  const invalidScope = !validGraphSlug(slug) || !validSource(sourceId) ||
+    !['incoming', 'outgoing', 'both'].includes(direction) || !['connected', 'descendants'].includes(mode) ||
+    (linkType !== undefined && (typeof linkType !== 'string' || linkType.length > 128));
+  const streamHeaders = { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store, no-transform' };
+  const frame = (event, data) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  if (invalidDepth || invalidScope) {
+    const error = invalidScope ? 'Invalid traversal scope.' : 'Connection depth must be a positive whole number or "all".';
+    if (streaming) return res.set(streamHeaders).end(frame('failed', { error }));
+    return res.status(400).json({ error });
   }
   const controller = new AbortController();
   res.once('close', () => { if (!res.writableFinished) controller.abort(); });
-  const streaming = req.path.endsWith('/stream');
   const deadline = AbortSignal.timeout(10 * 60_000);
   const signal = AbortSignal.any([controller.signal, deadline]);
   const send = (event, data) => {
-    if (!controller.signal.aborted) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    if (!controller.signal.aborted) res.write(frame(event, data));
   };
   let heartbeat;
   if (streaming) {
-    res.set({ 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store, no-transform' });
+    res.set(streamHeaders);
     res.flushHeaders();
     send('progress', null);
     heartbeat = setInterval(() => send('progress', null), 10_000).unref();
   }
   try {
     const result = await traverse(call, { slug, source_id: sourceId }, {
-      depth: mode === 'descendants' ? Infinity : levels, direction, linkType,
+      depth: levels, direction, linkType,
       descendants: mode === 'descendants', signal, onBatch: streaming ? nodes => send('batch', { nodes }) : undefined,
     });
     if (streaming) send('done', { count: result.nodes.length });

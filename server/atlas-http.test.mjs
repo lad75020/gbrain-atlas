@@ -454,13 +454,35 @@ if (process.argv.some(arg => ['--serve-fixture', '--serve-ring-fixture', '--serv
     });
     const path = '/api/project-discovery';
     const connect = '/api/page/connections?slug=projects/atlas&sourceId=brain';
-    assert.equal((await fetch(base + connect + '&depth=-1')).status, 400);
+    const connectStream = connect.replace('/connections?', '/connections/stream?');
+    await t.test('connected rejects invalid depth with an actionable stream failure or JSON 400', async () => {
+      for (const depth of ['-1', '']) {
+        const invalid = await fetch(base + connect + '&depth=' + depth);
+        assert.equal(invalid.status, 400);
+        const invalidBody = await invalid.json();
+        const stream = await fetch(base + connectStream + '&depth=' + depth);
+        assert.equal(stream.status, 200);
+        assert.match(stream.headers.get('content-type'), /text\/event-stream/);
+        const [event, data] = (await stream.text()).trim().split('\n');
+        assert.equal(event, 'event: failed');
+        assert.match(JSON.parse(data.slice(6)).error, /depth.*positive whole number.*all/i);
+        assert.match(invalidBody.error, /depth.*positive whole number.*all/i);
+      }
+    });
+    await t.test('descendants ignores irrelevant depth', async () => {
+      const scope = '&mode=descendants';
+      const expected = await fetch(base + connect + scope);
+      assert.equal(expected.status, 200);
+      const descendants = await fetch(base + connect + scope + '&depth=-1');
+      assert.equal(descendants.status, 200);
+      assert.deepEqual(await descendants.json(), await expected.json());
+    });
     assert.equal((await fetch(base + connect + '&sourceId=other')).status, 400);
     const direct = await fetch(base + connect + '&depth=1&direction=incoming&linkType=');
     assert.equal(direct.status, 200);
     assert.equal((await direct.json()).nodes.length, 101);
     assert.ok(fixture.calls.some(call => call.name === 'gbrain_get_backlinks' && call.arguments.cursor === 'next:100'));
-    const stream = await fetch(base + connect.replace('/connections?', '/connections/stream?') + '&direction=incoming&linkType=');
+    const stream = await fetch(base + connectStream + '&direction=incoming&linkType=');
     assert.match(stream.headers.get('content-type'), /text\/event-stream/);
     const events = (await stream.text()).trim().split('\n\n').map(frame => {
       const [event, data] = frame.split('\n');

@@ -1,6 +1,7 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable, timeout } from 'rxjs';
+import { connectionQuery } from './connection-query';
 import { Detail, Graph, Link, MalformedReport, PageHistory, PageTarget, SearchResult, TrashItem, TrashPage, UpdateRange } from './models';
 import type { ConnectionNode, DiscoveryCandidate, DiscoveryScan, RankedHubs } from './models';
 import type { AtomDrainStatus, AutoAtomDrainStatus, OperationsHealthReport, StalePageRepairStatus } from './operations-health';
@@ -106,12 +107,12 @@ export class BrainApi {
   restoreTrash({ slug, sourceId, deletedAt }: TrashItem) {
     return this.http.post<void>('/api/trash/restore', { slug, sourceId, deletedAt }, { timeout: 150000 });
   }
-  pageHistory(target: PageTarget) {
-    return this.http.get<PageHistory>('/api/page/history', { params: { ...target }, timeout: 95000 });
+  pageHistory({ slug, sourceId }: PageTarget) {
+    return this.http.get<PageHistory>('/api/page/history', { params: { slug, sourceId }, timeout: 95000 });
   }
   connections(target: PageTarget, options: Record<string, string>) {
     return new Observable<ConnectionNode[]>(subscriber => {
-      const params = new URLSearchParams({ ...target, ...options });
+      const params = connectionQuery(target, options);
       const source = new EventSource(`/api/page/connections/stream?${params}`);
       let received = 0;
       source.addEventListener('progress', () => subscriber.next([]));

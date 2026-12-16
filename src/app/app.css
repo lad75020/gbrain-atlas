@@ -2,6 +2,9 @@
 
 .graph-scroll{overflow:auto;max-height:clamp(420px,66vh,720px);scroll-padding-top:58px}
 .graph-scroll .graph{margin-inline:auto}
+.graph-pannable{cursor:grab;user-select:none;-webkit-user-select:none}
+.graph-panning{cursor:grabbing}
+.graph-pannable .node{cursor:inherit}
 .malformed-dialog{box-sizing:border-box;width:min(36rem,calc(100% - 2rem));max-height:85dvh;overflow:auto;background:#182630;color:#e5efee;border:1px solid #536b75;border-radius:8px;padding:1rem}
 .malformed-dialog::backdrop{background:#0009}
 .malformed-dialog ul{padding-inline-start:1.25rem}.malformed-dialog li{margin-block:.5rem}.malformed-dialog li button{height:auto;min-height:36px;text-align:left;overflow-wrap:anywhere}.malformed-dialog small{display:block}
