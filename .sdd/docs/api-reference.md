@@ -52,6 +52,8 @@ Graph filters are optional `type` (lowercase initial letter, up to 64 lowercase 
 | GET `/operations/malformed-pages` | `operations.malformed` | Selected MCP; `{at,incomplete,items}` from retained drain failure details. Only verified targets are openable. |
 | GET `/operations/atom-drain/backlog` | `operations.backlog` | Optional `fresh=1` bypasses cached result. `{backlog}`, count or null. |
 | GET `/operations/atom-drain` | `operations.drain` | `{job,repairLock,auto}`; curated exact manual job, queue interlock and automatic status. Stdio reports no job and unavailable lock/auto. |
+| GET `/jobs` | `jobs.read` | Queue totals, up to 20 visible running jobs and 20 recent jobs, and numeric progress when reported. WebSocket topic `jobs` shares a two-second poll while subscribed; slow polls never overlap. |
+| POST `/jobs/cancel` | `jobs.cancel` | Trusted local HTTP MCP only. Exact JSON `{id}`. Checks that the job is running, requests cancellation once, then verifies it via `get_job_progress`. GBrain can also cancel child jobs. |
 | POST `/operations/atom-drain` | `operations.drain.start` | H+T, maintenance configuration and fresh preflight. Body `{}`. 202 with `{jobId}` after verification; 409 for queue/cap conflicts, 503 for incomplete preflight, 502 for uncertain delivery. |
 | POST `/operations/atom-drain/auto` | `operations.drain.auto` | H. Strict `{enabled:boolean}`; enabling requires trusted/configured automatic work and passes busy checks. Returns automatic state. |
 | GET `/operations/stale-page-repair` | `operations.repair` | Configuration and last attempt/phase, with reason or independent process and remaining count where available. Stdio reports unconfigured and idle. |

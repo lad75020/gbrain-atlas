@@ -391,7 +391,21 @@ process.exitCode = ${repair.exitCode ?? 0};
   }
 }
 
-if (process.argv.includes('--serve-authoring-fixture')) {
+if (process.argv.includes('--serve-jobs-fixture')) {
+  let status = 'active';
+  const fixture = await startFixture({ operations: {
+    gbrain_get_job_stats: () => ({ queue_health: { active: Number(status === 'active'), waiting: 2, stalled: 0 } }),
+    gbrain_list_jobs: args => args.status && args.status !== status ? [] : [{
+      id: 700, name: 'embed', queue: 'default', status, progress: { done: 2, total: 4 },
+    }],
+    gbrain_get_job_progress: () => ({ id: 700, status }),
+    gbrain_cancel_job: () => { status = 'cancelled'; return { id: 700, status }; },
+  } });
+  console.log(fixture.base);
+  const stop = () => void fixture.stop().then(() => process.exit(0));
+  process.once('SIGINT', stop);
+  process.once('SIGTERM', stop);
+} else if (process.argv.includes('--serve-authoring-fixture')) {
   const fixture = await startFixture({ operations: authoringFixture({ quotedTitle: true }) });
   console.log(fixture.base);
   const stop = () => void fixture.stop().then(() => process.exit(0));
@@ -655,6 +669,39 @@ if (process.argv.includes('--serve-authoring-fixture')) {
       },
     };
   }
+
+  test('Job manager polls shared snapshots and verifies only an explicitly requested cancellation', { timeout: 15_000 }, async t => {
+    let status = 'active';
+    let done = 1;
+    const fixture = await startFixture({ operations: {
+      gbrain_get_job_stats: () => ({ queue_health: { active: Number(status === 'active'), waiting: 1, stalled: 0 } }),
+      gbrain_list_jobs: args => args.status && args.status !== status ? [] : [{
+        id: 700, name: 'embed', queue: 'default', status, progress: { done, total: 4, secret: 'private-progress' },
+        data: 'private-payload',
+      }],
+      gbrain_get_job_progress: args => ({ id: args.id, status: args.id === 700 ? status : 'completed' }),
+      gbrain_cancel_job: () => { status = 'cancelled'; return { id: 700, status }; },
+    } });
+    t.after(fixture.stop);
+    const socket = await connectSocket(t, fixture.base);
+    socket.send({ type: 'subscribe', id: 'jobs', topic: 'jobs' });
+    const snapshot = await socket.next(frame => frame.id === 'jobs' && frame.data?.running?.length);
+    assert.equal(snapshot.data.activeCount, 1);
+    assert.deepEqual(snapshot.data.running[0].progress, { done: 1, total: 4 });
+    assert.doesNotMatch(JSON.stringify(snapshot), /private-progress|private-payload/);
+    done = 2;
+    await socket.next(frame => frame.id === 'jobs' && frame.data?.running?.[0]?.progress?.done === 2);
+    const url = `${fixture.base}/api/jobs/cancel`;
+    assert.equal((await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"id":700}' })).status, 403);
+    socket.send({ type: 'call', id: 'wrong', op: 'jobs.cancel', body: { id: 701 } });
+    assert.equal((await socket.next(frame => frame.id === 'wrong')).status, 409);
+    assert.equal(fixture.calls.some(call => call.name === 'gbrain_cancel_job'), false);
+    socket.send({ type: 'call', id: 'cancel', op: 'jobs.cancel', body: { id: 700 } });
+    assert.deepEqual((await socket.next(frame => frame.id === 'cancel')).data, { state: 'cancelled' });
+    const observed = await socket.next(frame => frame.id === 'jobs' && frame.data?.recent?.[0]?.status === 'cancelled');
+    assert.equal(observed.data.activeCount, 0);
+    assert.deepEqual(fixture.calls.filter(call => call.name === 'gbrain_cancel_job').map(call => call.arguments), [{ id: 700 }]);
+  });
 
   test('WebSocket authoring and review use exact GBrain contracts and preserve receipts', { timeout: 15_000 }, async t => {
     const fixture = await startFixture({ operations: authoringFixture() });

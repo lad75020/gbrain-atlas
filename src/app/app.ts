@@ -6,6 +6,7 @@ import { FormsModule } from '@angular/forms';
 import { Subscription } from 'rxjs';
 import { BrainApi } from './brain-api';
 import { OperationsHealth } from './operations-health';
+import { JobManager } from './job-manager';
 import { Settings } from './settings';
 import { PageRecovery } from './page-recovery';
 import { arrangeGraph } from './graph-layout';
@@ -42,7 +43,7 @@ function savedTheme(): ThemePreference {
 
 @Component({
   selector: 'app-root',
-  imports: [DatePipe, NgTemplateOutlet, FormsModule, OperationsHealth, Settings, PageRecovery, GraphPan, Galaxy, Authoring, PageStructure],
+  imports: [DatePipe, NgTemplateOutlet, FormsModule, OperationsHealth, JobManager, Settings, PageRecovery, GraphPan, Galaxy, Authoring, PageStructure],
   templateUrl: './app.html',
   styleUrl: './app.css',
   changeDetection: ChangeDetectionStrategy.OnPush,

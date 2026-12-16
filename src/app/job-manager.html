@@ -1,0 +1,38 @@
+<section aria-labelledby="atlas-jobs-heading">
+  <h2 id="atlas-jobs-heading">GBrain jobs</h2>
+  @if (snapshot(); as data) {
+    <div class="counts" aria-label="Queue totals">
+      <span><strong>{{ data.activeCount ?? '—' }}</strong> running</span>
+      <span><strong>{{ data.waitingCount ?? '—' }}</strong> waiting</span>
+      <span><strong>{{ data.stalledCount ?? '—' }}</strong> stalled</span>
+    </div>
+    <div class="filters" role="group" aria-label="Job views">
+      <button type="button" class="outline" [attr.aria-pressed]="view() === 'running'" (click)="view.set('running')">Running</button>
+      <button type="button" class="outline" [attr.aria-pressed]="view() === 'recent'" (click)="view.set('recent')">Recent</button>
+    </div>
+    @if (jobs(); as rows) {
+      @if (rows.length) {
+        <ul tabindex="0" [attr.aria-label]="view() === 'running' ? 'Running jobs' : 'Recent jobs'">
+          @for (job of rows; track job.id) {
+            <li>
+              <strong>{{ job.name }}</strong> <span>#{{ job.id }}</span>
+              <small>{{ displayStatus(job.status) }} · {{ job.queue }}</small>
+              @if (job.progress; as progress) {
+                <small>{{ progress.done }} / {{ progress.total }}</small>
+                <progress [value]="progress.done" [max]="progress.total" [attr.aria-label]="'Progress for job #' + job.id"></progress>
+              } @else if (job.status === 'active') { <small>No measurable progress reported</small> }
+              @if (data.canCancel && job.status === 'active') {
+                <button type="button" class="outline" [disabled]="cancelling() !== null" [attr.aria-label]="'Cancel job #' + job.id" (click)="cancel(job)">Cancel job</button>
+              }
+            </li>
+          }
+        </ul>
+      } @else {
+        <p>{{ view() === 'running' ? (data.activeCount === 0 && !data.activePartial ? 'No running jobs.' : 'No running jobs visible to this connection.') : 'No recent jobs.' }}</p>
+      }
+      @if (view() === 'recent') { <small>Newest 20 visible jobs at most.</small> }
+      @if (view() === 'running' && data.activePartial) { <small>The running list is partial.</small> }
+    } @else { <p>Job list unavailable.</p> }
+  } @else { <p>Waiting for a live queue update…</p> }
+  <p role="status" [hidden]="!notice()">{{ notice() }}</p>
+</section>

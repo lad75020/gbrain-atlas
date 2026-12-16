@@ -1,4 +1,5 @@
 import { attachWebSocket, createTopics } from './websocket.mjs';
+import { createJobCancellation, readJobManager } from './job-manager.mjs';
 import express from 'express';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -274,6 +275,20 @@ let stalePageRepair;
 let http;
 let discovery;
 let authoring, trustedAuthoring;
+let cancelJob;
+
+operation('jobs.read', 'get', '/api/jobs', brainRoute(async (req, res, { call, mode }) => {
+  const signal = req.signal ? AbortSignal.any([req.signal, AbortSignal.timeout(3500)]) : AbortSignal.timeout(3500);
+  res.json(await readJobManager(call, mode === 'http' && trustedAuthoring, signal));
+}));
+operation('jobs.cancel', 'post', '/api/jobs/cancel', {
+  middleware: [requireLocalWrite, express.json({ limit: '1kb', inflate: false })], maxBody: 1024,
+}, httpWrite(async (req, res) => {
+  if (!trustedAuthoring) return res.status(403).json({ state: 'unavailable' });
+  const { status, body } = await cancelJob(req.body);
+  if (status === 200 || status === 502) changed('jobs', 'health', 'drain');
+  res.status(status).json(body);
+}), operationError('Invalid cancellation request'));
 
 operation('authoring.inspector', 'get', '/api/authoring/inspector', route((req, res) =>
   settings.readBrain(async brain => res.json(await inspectPage(brain, req.query, req.signal)))));
@@ -315,7 +330,7 @@ operation('settings.transport.save', 'put', '/api/settings/transport', { middlew
   const { status, body } = await settings.switchTransport(settingValue(req, 'transport'));
   if (status === 200 && body.transport !== before) {
     discovery.invalidate();
-    changed('health', 'backlog', 'drain', 'repair');
+    changed('health', 'backlog', 'drain', 'repair', 'jobs');
   }
   res.status(status).json(body);
 }), operationError('Invalid transport request'));
@@ -581,6 +596,7 @@ export function startAtlas({ trustedOperationsMcpUrl = defaultMcpUrl, stdio, gra
   const autoDrainEnabled = () => atomDrain.autoStatus().enabled;
   http = createGBrainClient({ url, trustedMcpUrl: trustedMcp ? trustedOperationsMcpUrl : undefined });
   trustedAuthoring = trustedMcp;
+  cancelJob = createJobCancellation(http.call);
   deletionRead = trustedMcp ? localDeletionRead(process.env.ATLAS_GBRAIN_CLI) : null;
   trashLinkCounts = trustedMcp ? (readTrashLinkCounts ?? localTrashLinkCounts(process.env.ATLAS_GBRAIN_CLI)) : null;
   trashReview = trustedMcp ? (reviewTrash ?? localTrashReview(process.env.ATLAS_GBRAIN_CLI)) : null;
@@ -610,6 +626,7 @@ export function startAtlas({ trustedOperationsMcpUrl = defaultMcpUrl, stdio, gra
     health: { operation: 'operations.health', refresh: 60_000 },
     backlog: { operation: 'operations.backlog', refresh: 5000 },
     drain: { operation: 'operations.drain', refresh: 2000 },
+    jobs: { operation: 'jobs.read', refresh: 2000, fixedCadence: true },
     repair: { operation: 'operations.repair' },
     discovery: { operation: 'discovery.read', paginated: true },
   });

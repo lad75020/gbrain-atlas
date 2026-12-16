@@ -88,6 +88,7 @@ export function createTopics(operations, definitions) {
 
   async function refresh(topic) {
     if (!topic.listeners.size || topic.running) return;
+    const started = Date.now();
     topic.running = true;
     topic.dirty = false;
     const controller = new AbortController();
@@ -106,9 +107,10 @@ export function createTopics(operations, definitions) {
       }
     } finally {
       topic.running = false;
+      const now = Date.now();
       topic.due = !topic.listeners.size ? Infinity
-        : topic.dirty ? Date.now()
-        : topic.refresh ? Date.now() + topic.refresh : Infinity;
+        : topic.dirty ? now
+        : topic.refresh ? (topic.fixedCadence && now < started + topic.refresh ? started : now) + topic.refresh : Infinity;
       schedule();
     }
   }
