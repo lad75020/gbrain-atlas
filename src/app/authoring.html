@@ -27,7 +27,9 @@
     <section>
       <h3>Newly learned</h3>
       <label>Since <input type="date" [ngModel]="since()" (ngModelChange)="since.set($event)"></label>
-      <button type="button" [disabled]="learnedBusy() || !since()" (click)="refreshLearned()">Load learned items</button>
+      <button type="button" class="atlas-icon-button" aria-label="Load learned items" title="Load learned items" [disabled]="learnedBusy() || !since()" (click)="refreshLearned()">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10a8 8 0 1 0-2 8M20 4v6h-6" /></svg>
+      </button>
       @if (learnedBusy()) { <p role="status">Loading learned items…</p> }
       @if (learned(); as response) {
         @if (response.value; as view) {

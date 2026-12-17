@@ -88,6 +88,58 @@ test('loads every link on demand and reports failed page lookups without hiding 
   assert.deepEqual(result.links.map(link => `${link.from}:${link.to}`), ['a:c', 'c:a']);
 });
 
+const link = (from, to) => ({ from_slug: from, to_slug: to });
+const graphPages = ['a', 'b', 'c'].map(slug => ({ slug }));
+const truncated = rows => Object.defineProperty(rows, 'notices', { value: [{ code: 'listing_truncated' }] });
+
+test('graph follows all link windows and accepts an empty terminal window', async () => {
+  const requests = [];
+  const batches = [];
+  const result = await loadAllLinks(async (name, { slug, limit, cursor }) => {
+    requests.push({ name, slug, limit, cursor });
+    if (slug !== 'a' || cursor === 'second') return [];
+    if (cursor === 'first') return [{ ...link('a', 'c'), has_more: true, next_cursor: 'second' }];
+    return truncated([{ ...link('a', 'b'), next_cursor: 'first' }]);
+  }, graphPages, { onBatch: batch => batches.push(batch) });
+  assert.deepEqual(requests.filter(request => request.slug === 'a'), [undefined, 'first', 'second']
+    .map(cursor => ({ name: 'get_links', slug: 'a', limit: 100, cursor })));
+  assert.equal(result.linkErrors, 0);
+  assert.deepEqual(result.links.map(({ from, to }) => [from, to]), [['a', 'b'], ['a', 'c']]);
+  assert.deepEqual(batches, [result]);
+});
+
+for (const [label, windows] of Object.entries({
+  'an empty truncated window': [truncated([])],
+  'a missing cursor': [[{ ...link('a', 'b'), truncated: true }]],
+  'an empty cursor': [[{ ...link('a', 'b'), next_cursor: '  ' }]],
+  'a non-string cursor': [[{ ...link('a', 'b'), next_cursor: 1 }]],
+  'a misplaced cursor': [[{ ...link('a', 'b'), next_cursor: 'next' }, link('a', 'c')]],
+  'a repeating cursor': Array.from({ length: 2 }, () => [{ ...link('a', 'b'), next_cursor: 'repeat' }]),
+  'a malformed subsequent window': [[{ ...link('a', 'b'), next_cursor: 'next' }], { error: 'invalid' }],
+})) {
+  test(`graph reports ${label} as one incomplete page`, async () => {
+    let reads = 0;
+    const result = await loadAllLinks(async (_name, { slug }) => {
+      if (slug === 'a') return windows[reads++];
+      return slug === 'b' ? [link('b', 'c')] : [];
+    }, graphPages);
+    assert.equal(result.linkErrors, 1);
+    assert.equal(reads, windows.length);
+    assert.deepEqual(result.links.map(({ from, to }) => [from, to]), [['b', 'c']]);
+  });
+}
+
+test('graph cancellation during link continuation discards the batch', async () => {
+  const controller = new AbortController();
+  const cursors = [];
+  await assert.rejects(loadAllLinks(async (_name, { cursor }) => {
+    cursors.push(cursor);
+    if (cursor) controller.abort();
+    return [{ ...link('a', 'a'), next_cursor: cursor ? 'third' : 'second' }];
+  }, [{ slug: 'a' }], { signal: controller.signal, onBatch: () => assert.fail('Unexpected batch') }), { name: 'AbortError' });
+  assert.deepEqual(cursors, [undefined, 'second']);
+});
+
 test('publishes the first relationship batch before reading the rest of the graph', async () => {
   const pages = Array.from({ length: 205 }, (_, i) => ({ slug: `page/${i}` }));
   const delivered = [];

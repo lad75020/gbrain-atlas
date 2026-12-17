@@ -20,7 +20,7 @@ Additional fixture modes use the same script and printed URL.
 | Flag | Walkthrough |
 | --- | --- |
 | `--serve-fixture` | Turn Automatic extraction on. While the fake job runs for about 14 seconds, reload or open another tab to see shared state. Turn the switch off and watch the current job finish. After the queue clears, select Repair pages. Reload during the roughly five-second fake repair. The fixture starts with three stale pages and reports zero after repair. Restart the fixture to reset it. |
-| `--serve-connections-fixture` | Select a fixture project from Server-ranked hubs. Try discovery in review mode and approve the fixture candidate. Inspect the new relationship through Load connections. |
+| `--serve-connections-fixture` | Select a fixture project from Server-ranked hubs. Try discovery in review mode and approve the fixture candidate. Open the project to see its connections load automatically. |
 | `--serve-ring-fixture` | Compare overview bands and Exact Rings with the larger fixture inventory. |
 | `--serve-malformed-fixture` | Open Review malformed items from the sidebar. Compare the exact fixture page with the unresolved item. |
 
@@ -46,7 +46,7 @@ Use the inspector's **Delete page** button to review what will move to Trash. Ch
 
 The inspector stays open across tabs. It shows page title, type, slug, source, UTC timestamps, plain-text memory, structured tags and timeline. Use their own Previous and Next buttons where multiple tags or timeline entries are available. Either section can fail independently. Back and Forward move through up to 10 recent exact pages. **Version History** shows up to 20 fetched snapshot records filtered to the exact page ID, with title, timestamp and reason where available. Snapshot restoration is unavailable.
 
-Under **Connections**, choose direction, any/untyped/exact relationship type, and positive depth or `all`. Select **Load connections** and step through results with Previous and Next. Projects also offer **Project descendants**, which follows project associations to conversations and concepts, then atom provenance. Traversal can take time and may fail if coverage is incomplete.
+**Connections** loads automatically when you open a live page. It defaults to direct connections in both directions, of any relationship type. Change direction, link type, or depth to update the results; press Enter or leave a text field to apply it. Use depth `all` to follow matching links beyond direct neighbors, and Previous and Next to step through results. Projects also offer **Project descendants**, which follows project associations to conversations and concepts, then atom provenance. Traversal can take time and may fail if coverage is incomplete.
 
 To remove a page, use **Delete page** in the inspector and confirm the named page. Open **Trash** to restore the verified tombstone during GBrain's advertised 72-hour recovery window. Restoration needs HTTP; Atlas supplies no permanent purge control. See [inspector](../../src/app/app.html), [structured data](../../src/app/page-structure.ts) and [recovery UI](../../src/app/page-recovery.html).
 

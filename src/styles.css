@@ -1,5 +1,9 @@
 :root{font-family:Inter,ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#eaf0f2;background:#0e151d;font-synthesis:none}*{box-sizing:border-box}body{margin:0}button,input,select{font:inherit}button{cursor:pointer}button:disabled{opacity:.4;cursor:not-allowed}button:focus-visible,input:focus-visible,select:focus-visible,[role=button]:focus-visible{outline:2px solid #95dec7;outline-offset:3px}
 .inspector .section-heading{font-size:10px;color:#8a9da8;letter-spacing:1.5px;font-weight:700;margin:28px 0 13px}
+button.atlas-icon-button { display: inline-grid; place-items: center; inline-size: 44px; block-size: 44px; min-block-size: 44px; flex: none; padding: 0; }
+button.atlas-icon-button > svg { inline-size: 18px; block-size: 18px; }
+button.atlas-icon-button.rings-order[aria-pressed='true'] { color: #a4f3cd; background: #193d32; border-color: #62c89e; }
+.shell[data-theme=light] button.atlas-icon-button.rings-order[aria-pressed='true'] { color: #075c43; background: #def6e8; border-color: #16835d; }
 [data-theme=light] .inspector .section-heading{color:#526b73}
 .inspector :is(.memory-text,app-page-structure p,.browser-item){font-size:11px;line-height:1.65;color:#b3c4c6}
 [data-theme=light] .inspector :is(.memory-text,app-page-structure p,.browser-item){color:#365760}
@@ -13,7 +17,7 @@
 .page-delete-dialog .page-delete-actions button { min-height: 44px; height: auto; padding: .5rem .75rem; white-space: normal; }
 .discovery-candidates .discovery-endpoints button { height: auto; min-height: 36px; max-width: 100%; margin-top: 0; padding-block: .35rem; text-align: start; white-space: normal; }
 
-.shell[data-theme=light] :is(app-settings, app-authoring) {
+.shell[data-theme=light] :is(app-settings, app-authoring, app-page-recovery dialog) {
   color: #233f47;
   --settings-text: #233f47;
   --settings-surface: #f4faf8;

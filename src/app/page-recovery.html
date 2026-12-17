@@ -1,7 +1,7 @@
 <ng-template #trashPanel>
   <div #trashView class="trash-view">
   <div class="trash-header">
-    <button class="outline" type="button" aria-label="Reload Trash" title="Reload Trash" [disabled]="busy() || reviewingTrash()" (click)="loadTrash(0)">
+    <button class="outline atlas-icon-button" type="button" aria-label="Reload Trash" title="Reload Trash" [disabled]="busy() || reviewingTrash()" (click)="loadTrash(0)">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10a8 8 0 1 0-2 8M20 4v6h-6" /></svg>
     </button>
     <button class="outline" type="button" aria-label="Double check Trash" title="Double check against project memories" [disabled]="reviewingTrash() || restoring()" (click)="reviewProjects()">

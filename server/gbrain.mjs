@@ -32,12 +32,13 @@ const incompleteResponse = (result, allowBodyOmission = false) => [
     ? [] : [result.structuredContent]),
 ].some(value => value?.truncated === true || value?.has_more === true);
 
-function decode(result, native, name) {
+function decode(result, native, name, strict) {
   if (result.isError) throw new Error(result.content?.map((item) => item.text).join('\n') || 'GBrain returned an error');
   const structured = result.structuredContent;
   const blocks = result.content?.filter(item => item.type === 'text') ?? [];
   const notices = result._meta?.gbrain_notices ?? structured?.gbrain_notices ?? [];
   const listing = ['list_pages', 'list_jobs', 'get_versions', 'get_links', 'get_backlinks'].includes(name);
+  const linkListing = name === 'get_links' || name === 'get_backlinks';
   if (name === 'search_exact') {
     const [json, ...trail] = (blocks[0]?.text ?? '').split(/\r?\n(?=\[gbrain degraded:)/);
     const scan = structured?.result ?? structured ?? JSON.parse(json);
@@ -60,16 +61,17 @@ function decode(result, native, name) {
     if (name === 'search') return rows;
     return { rows, diagnostics: blocks.slice(1).map(block => block.text), notices };
   }
-  if (listing && notices.some(notice => notice.code === 'listing_truncated')) {
-    if (!structured && (blocks.length !== 2 ||
-        !/^\[(?:gbrain notice listing_truncated|truncated) kind=info\]\r?\n/.test(blocks[1].text))) {
-      throw new Error('Invalid GBrain listing notice');
-    }
+  const truncatedNotice = listing && notices.some(notice => notice.code === 'listing_truncated');
+  const truncatedText = blocks.length === 2 &&
+    /^\[(?:gbrain notice listing_truncated|truncated) kind=info\]\r?\n/.test(blocks[1].text);
+  if (truncatedNotice || (linkListing && truncatedText)) {
+    if (!structured && !truncatedText) throw new Error('Invalid GBrain listing notice');
     const rows = structured?.result ?? structured ?? JSON.parse(blocks[0]?.text);
     if (!Array.isArray(rows)) throw new Error('Invalid GBrain listing');
-    Object.defineProperty(rows, 'notices', { value: notices });
+    Object.defineProperty(rows, 'notices', { value: truncatedNotice ? notices : [...notices, { code: 'listing_truncated', kind: 'info' }] });
     return rows;
   }
+  if (linkListing && strict && blocks.length > 1) throw new Error('Unexpected GBrain link listing diagnostic');
   if (structured != null) return structured.result ?? structured;
   if (name === 'rank_entities' && blocks.length > 1 &&
       blocks.slice(1).every(block => /^\[gbrain degraded: link_coverage_behind\]/.test(block.text))) {
@@ -178,7 +180,7 @@ export function createGBrainClient({ url, trustedMcpUrl, stdio } = {}) {
           value = result.isError
             ? JSON.parse(first?.text) : result.structuredContent?.result ?? result.structuredContent ?? JSON.parse(first?.text);
           if (result.isError && !value?.error && !value?.code) throw new Error('Invalid GBrain error envelope');
-        } else value = decode(result, Boolean(stdio), name);
+        } else value = decode(result, Boolean(stdio), name, strict);
         outcome = 'ok';
         return value;
       } catch (error) {

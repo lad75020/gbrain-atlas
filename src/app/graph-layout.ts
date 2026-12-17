@@ -13,11 +13,30 @@ export interface GraphEdge { from: GraphNode; to: GraphNode; type: string }
 
 const CX = 500;
 const CY = 340;
-const OUTER_RADIUS = 290;
 const MIN_RING_RADIUS = 100;
 const strokeAllowance = 2;
 
-export function arrangeGraph(pages: Page[], knownLinks: Link[], visibleLinks: Link[]) {
+function placeRings(group: GraphNode[], firstRadius: number, padding: number, startAngle: number) {
+  let index = 0;
+  let extent = 0;
+  for (let ring = 0; index < group.length; ring++) {
+    // Radial spacing alone keeps hit areas on adjacent rings separated.
+    const radius = firstRadius + ring * 2 * padding;
+    // A neighbor's chord must span two hit-area radii.
+    const capacity = Math.floor(Math.PI / Math.asin(Math.min(1, padding / radius)));
+    const count = Math.min(group.length - index, capacity);
+    for (let j = 0; j < count; j++) {
+      const angle = startAngle + 2 * Math.PI * (j + (ring % 2) * .5) / count;
+      const node = group[index++];
+      node.x = CX + radius * Math.cos(angle);
+      node.y = CY + radius * Math.sin(angle);
+    }
+    extent = radius + padding;
+  }
+  return extent;
+}
+
+export function arrangeGraph(pages: Page[], knownLinks: Link[], visibleLinks: Link[], mostLinksOutside = false) {
   const nodes: GraphNode[] = pages.map(page => ({ id: page.slug, page, x: CX, y: CY, diameter: 8 }));
   const byId = new Map(nodes.map(node => [node.id, node]));
   const degree = new Map(nodes.map(node => [node.id, 0]));
@@ -34,9 +53,17 @@ export function arrangeGraph(pages: Page[], knownLinks: Link[], visibleLinks: Li
   const halo = pages.length > 250 ? 1 : 7;
   const clearance = (node: GraphNode) => node.diameter / 2 + halo + strokeAllowance;
   let extent = 0;
+  if (mostLinksOutside && connected.length && isolated.length) {
+    extent = placeRings(isolated, 16, clearance(isolated[0]), 0);
+  }
   if (connected.length) {
     const innerLimit = 155;
-    const targetRadius = (node: GraphNode) => maxDegree === 1 ? 35 : 16 + (maxDegree - degree.get(node.id)!) / (maxDegree - 1) * (innerLimit - 16);
+    const targetRadius = (node: GraphNode) => {
+      if (maxDegree === 1) return 35;
+      const count = degree.get(node.id)!;
+      const rank = mostLinksOutside ? count - 1 : maxDegree - count;
+      return 16 + rank / (maxDegree - 1) * (innerLimit - 16);
+    };
     connected.forEach((node, i) => {
       const angle = i * 2.399963229728653;
       node.x = CX + Math.cos(angle) * targetRadius(node);
@@ -58,47 +85,25 @@ export function arrangeGraph(pages: Page[], knownLinks: Link[], visibleLinks: Li
       if (group) group.push(node);
       else rings.set(count, [node]);
     }
-    for (const count of [...rings.keys()].sort((a, b) => b - a)) {
+    const angleOf = (node: GraphNode) => Math.atan2(node.y - CY, node.x - CX);
+    for (const count of [...rings.keys()].sort((a, b) => mostLinksOutside ? a - b : b - a)) {
       const group = rings.get(count)!;
       const padding = clearance(group[0]);
-      // Neighboring dots on the same circle are separated by a chord, not an arc.
-      const minRadius = group.length > 1 ? padding / Math.sin(Math.PI / group.length) : 0;
-      const radius = Math.max(targetRadius(group[0]), minRadius, extent + padding);
-      const angleOf = (node: GraphNode) => Math.atan2(node.y - CY, node.x - CX);
+      const radius = Math.max(targetRadius(group[0]), extent + padding);
       group.sort((a, b) => angleOf(a) - angleOf(b));
-      const start = angleOf(group[0]);
-      group.forEach((node, i) => {
-        const angle = start + 2 * Math.PI * i / group.length;
-        node.x = CX + radius * Math.cos(angle);
-        node.y = CY + radius * Math.sin(angle);
-      });
-      extent = radius + padding;
+      extent = placeRings(group, radius, padding, angleOf(group[0]));
     }
   }
-  // Fit peripheral nodes without shrinking the spacing below their hit areas.
-  if (isolated.length) {
+  if (isolated.length && (!mostLinksOutside || !connected.length)) {
     const padding = clearance(isolated[0]);
-    const spacing = 2 * padding;
-    const minimum = Math.max(MIN_RING_RADIUS, extent + padding);
-    const capacity = (radius: number) => Math.floor(Math.PI / Math.asin(Math.min(1, padding / radius)));
-    let outer = Math.max(OUTER_RADIUS, minimum);
-    let room = 0;
-    for (let r = outer; r >= minimum && room < isolated.length; r -= spacing) room += capacity(r);
-    while (room < isolated.length) { outer += spacing; room += capacity(outer); }
-    let index = 0;
-    for (let ring = 0; index < isolated.length; ring++) {
-      const radius = outer - ring * spacing;
-      const count = Math.min(isolated.length - index, capacity(radius));
-      for (let j = 0; j < count; j++) {
-        const angle = 2 * Math.PI * (j + (ring % 2) * .5) / count;
-        const node = isolated[index++];
-        node.x = CX + radius * Math.cos(angle);
-        node.y = CY + radius * Math.sin(angle);
-      }
-    }
-    extent = outer + padding;
+    placeRings(isolated, Math.max(MIN_RING_RADIUS, extent + padding), padding, 0);
   }
-  const extra = Math.max(0, Math.ceil(extent + 20 - CY));
+  let overflow = 0;
+  for (const node of nodes) {
+    const margin = clearance(node) + 20;
+    overflow = Math.max(overflow, Math.abs(node.x - CX) + margin - CX, Math.abs(node.y - CY) + margin - CY);
+  }
+  const extra = Math.ceil(overflow);
   const width = 2 * (CX + extra), height = 2 * (CY + extra);
   const edges = visibleLinks.filter(link => byId.has(link.from) && byId.has(link.to))
     .map(link => ({ from: byId.get(link.from)!, to: byId.get(link.to)!, type: link.type }));

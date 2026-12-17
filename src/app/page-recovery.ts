@@ -11,8 +11,13 @@ import { PageTarget, TrashItem, PageHistory } from './models';
   templateUrl: './page-recovery.html',
   styles: [`
     :host{display:contents}
-    dialog{box-sizing:border-box;width:min(36rem,calc(100% - 2rem));max-height:85dvh;overflow:auto;color:CanvasText;background:Canvas;border:1px solid GrayText;border-radius:8px;padding:1rem}
-    dialog::backdrop{background:#0009} li{margin-block:.65rem;overflow-wrap:anywhere} small{display:block} button{margin-block:.25rem}
+    dialog{box-sizing:border-box;width:min(36rem,calc(100% - 2rem));max-height:85dvh;overflow:auto;overscroll-behavior:contain;color:var(--settings-text,#eaf0f2);background:var(--settings-surface,#131e27);border:1px solid var(--settings-border,#536b75);border-radius:8px;padding:clamp(14px,4vw,24px);font:inherit;font-size:13px;line-height:1.5;overflow-wrap:anywhere}
+    dialog::backdrop{background:#070e15b3}
+    dialog h2{margin:0;font-size:20px;line-height:1.25}
+    dialog :is(p,small){color:var(--settings-muted,#b3c4c6)}
+    dialog button{min-height:44px;padding:.4rem .8rem;border:1px solid var(--settings-border,#536b75);border-radius:6px;color:inherit;background:var(--settings-control,#1b2b35)}
+    dialog button:hover{border-color:currentColor}
+    li{margin-block:.65rem;overflow-wrap:anywhere} small{display:block} button{margin-block:.25rem}
     .trash-view{display:flex;flex-direction:column;gap:.5rem;min-block-size:13rem;block-size:var(--trash-height, 22rem)}
     .trash-header{display:flex;align-items:center;flex-wrap:wrap;gap:.25rem .75rem;flex-shrink:0}
     .trash-view > p{margin:0}

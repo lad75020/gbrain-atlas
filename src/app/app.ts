@@ -140,6 +140,7 @@ export class App implements OnInit {
   readonly type = signal('All pages');
   readonly scale = signal(1);
   readonly graphView = signal<'hubs' | 'exact'>('hubs');
+  readonly mostLinksOutside = signal(false);
   readonly availableTypes = signal<string[]>([]);
   private searchRequest?: Subscription;
   private graphRequest?: Subscription;
@@ -174,7 +175,7 @@ export class App implements OnInit {
     if (overview) return overview;
     const { pages, links } = this.shown();
     const knownLinks = this.graph().links;
-    return arrangeGraph(pages, knownLinks.length ? knownLinks : links, links);
+    return arrangeGraph(pages, knownLinks.length ? knownLinks : links, links, this.mostLinksOutside());
   });
   readonly legendTypes = computed(() => [...new Set(this.shown().pages.map(page => page.type))].sort());
 
@@ -401,7 +402,6 @@ export class App implements OnInit {
     this.trashSelection = undefined;
     this.detailRequest?.unsubscribe();
     this.clearConnections();
-    this.connectionMode.set('connected');
     this.resetEditor();
     this.deleteError.set('');
     this.detailError.set('');
@@ -414,6 +414,7 @@ export class App implements OnInit {
     const historyLoadFailed = () => {
       this.detailLoading.set(false);
       this.historyError.set('Could not load this page from history.');
+      this.reloadConnections();
     };
     this.detailRequest = this.api.detail(slug, sourceId).subscribe({
       next: detail => {
@@ -429,6 +430,12 @@ export class App implements OnInit {
         this.detail.set(detail); this.detailLoading.set(false);
         this.history.set(nextHistory);
         this.historyCurrentDeleted.set(false);
+        this.connectionMode.set('connected');
+        this.connectionDepth.set('1');
+        this.connectionDirection.set('both');
+        this.connectionFilter.set('any');
+        this.connectionType.set('');
+        this.reloadConnections();
       },
       error: () => {
         if (replayCursor !== undefined) {
@@ -677,7 +684,7 @@ export class App implements OnInit {
   focus() { if (this.selected()) { this.focused.set(true); this.scale.set(1); } }
   selectKey(event: KeyboardEvent, slug: string, sourceId: string) { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); this.select(slug, sourceId); } }
 
-  clearConnections() {
+  private clearConnections() {
     this.connectionRequest?.unsubscribe();
     this.connectionBusy.set(false);
     this.connections.set(null);
@@ -690,15 +697,18 @@ export class App implements OnInit {
     if (next >= 0 && next < (this.connections()?.length ?? 0)) this.connectionIndex.set(next);
   }
 
-  loadConnections(target: PageTarget) {
+  reloadConnections() {
+    const detail = this.detail();
     this.clearConnections();
+    if (!detail || detail.deletedAt || this.detailLoading() ||
+        (this.connectionFilter() === 'exact' && !this.connectionType().trim())) return;
     const mode = this.connectionMode();
     const options: Record<string, string> = { mode, direction: this.connectionDirection() };
     if (mode === 'connected') options['depth'] = this.connectionDepth().trim() || '1';
     if (this.connectionFilter() === 'untyped') options['linkType'] = '';
     if (this.connectionFilter() === 'exact') options['linkType'] = this.connectionType().trim();
     this.connectionBusy.set(true);
-    this.connectionRequest = this.api.connections(target, options).subscribe({
+    this.connectionRequest = this.api.connections(detail.page, options).subscribe({
       next: nodes => { if (nodes.length) this.connections.update(current => [...(current ?? []), ...nodes]); },
       complete: () => { this.connections.update(current => current ?? []); this.connectionBusy.set(false); },
       error: response => {

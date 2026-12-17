@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { Duplex } from 'node:stream';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import WebSocket from 'ws';
+import express from 'express';
 import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -858,6 +860,66 @@ if (process.argv.includes('--serve-jobs-fixture')) {
     assert.equal(client.frames.some(frame => frame.id === 'graph'), false);
   });
 
+  test('HTTP Host allowlist covers API reads, static assets and the SPA fallback', async t => {
+    const directory = await mkdtemp(join(tmpdir(), 'atlas-host-test-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const signalListeners = ['SIGTERM', 'SIGINT'].map(signal => [signal, process.listeners(signal)]);
+    t.after(() => {
+      for (const [signal, original] of signalListeners) {
+        for (const listener of process.listeners(signal)) {
+          if (!original.includes(listener)) process.off(signal, listener);
+        }
+      }
+    });
+    const port = 4318;
+    let server;
+    const listen = t.mock.method(express.application, 'listen', function () { return server = createServer(this); });
+    const settingsPath = process.env.ATLAS_SETTINGS_PATH;
+    process.env.ATLAS_SETTINGS_PATH = join(directory, 'settings.json');
+    try {
+      const { startAtlas } = await import('./index.mjs');
+      startAtlas({ trustedOperationsMcpUrl: '' });
+    }
+    finally {
+      listen.mock.restore();
+      if (settingsPath === undefined) delete process.env.ATLAS_SETTINGS_PATH;
+      else process.env.ATLAS_SETTINGS_PATH = settingsPath;
+    }
+    // Exercise Node's actual HTTP parser and Express routing with an in-memory socket.
+    const status = async (path, headers, method = 'GET', version = '1.1') => {
+      let output = '';
+      const socket = new Duplex({
+        read() {},
+        write(chunk, _encoding, done) { output += chunk.toString(); done(); },
+      });
+      Object.defineProperty(socket, 'localPort', { value: port });
+      const finished = once(socket, 'finish', { signal: AbortSignal.timeout(2000) });
+      server.emit('connection', socket);
+      socket.push([`${method} ${path} HTTP/${version}`, 'Connection: close', ...headers, '', ''].join('\r\n'));
+      await finished;
+      return Number(/^HTTP\/1\.1 (\d{3})/.exec(output)?.[1]);
+    };
+    const api = '/api/graph?type=INVALID';
+    for (const host of ['untrusted.invalid', 'localhost.untrusted.invalid', '127.0.0.1.untrusted.invalid',
+      'node.tail4d2ab4.ts.net.untrusted.invalid', 'node-tail4d2ab4.ts.net', 'tail4d2ab4.ts.net',
+      'node..tail4d2ab4.ts.net', '-node.tail4d2ab4.ts.net', 'node_.tail4d2ab4.ts.net',
+      'localhost:65536', 'localhost:', 'localhost, node.tail4d2ab4.ts.net', 'user@localhost']) {
+      for (const path of [api, '/favicon.ico', '/client-route']) {
+        assert.equal(await status(path, [`Host: ${host}`, 'X-Forwarded-Host: localhost']), 403, `${host} ${path}`);
+      }
+    }
+    assert.equal(await status(api, []), 400); // Node requires Host in HTTP/1.1.
+    assert.equal(await status(api, [], 'GET', '1.0'), 403);
+    assert.equal(await status(api, ['Host: localhost', 'Host: untrusted.invalid']), 403);
+    for (const host of ['127.0.0.1', `127.0.0.1:${port}`, 'LOCALHOST', `localhost:${port}`,
+      'node.tail4d2ab4.ts.net', 'NODE-42.TAIL4D2AB4.TS.NET:443']) {
+      assert.equal(await status(api, [`Host: ${host}`]), 400, host);
+    }
+    const host = `node.tail4d2ab4.ts.net:${port}`;
+    assert.equal(await status('/api/page', [`Host: ${host}`, `Origin: http://${host}`,
+      'Content-Type: application/json', 'Sec-Fetch-Site: same-origin'], 'DELETE'), 403);
+  });
+
   test('WebSocket upgrade enforces exact local origins', { timeout: 12_000 }, async t => {
     const devOrigin = 'http://127.0.0.1:4200';
     const fixture = await startFixture({ devOrigin });
@@ -1152,6 +1214,30 @@ if (process.argv.includes('--serve-jobs-fixture')) {
         assert.doesNotMatch((await repairArgs()).at(-1), /private-flagged/);
       }
     }
+  });
+
+  test('graph HTTP and stream follow MCP link windows and report incomplete pages', async t => {
+    const edge = (from, to, link_type) => ({ from_slug: from, to_slug: to, link_type });
+    const window = (rows, metadata) => ({ fixtureEnvelope: {
+      content: [JSON.stringify(rows), '[gbrain notice listing_truncated kind=info]\nMore edges.']
+        .map(text => ({ type: 'text', text })),
+      ...(metadata && { _meta: { gbrain_notices: [{ code: 'listing_truncated', kind: 'info' }] } }),
+    } });
+    const { base, stop } = await startFixture({ operations: {
+      gbrain_get_links: ({ slug, cursor }) => {
+        if (slug === later.slug) return window([], false);
+        if (!cursor) return window([{ ...edge(sample.slug, later.slug, 'first'), next_cursor: 'next' }], true);
+        return [edge(sample.slug, later.slug, 'second')];
+      },
+    } });
+    t.after(stop);
+    const graph = await (await fetch(base + '/api/graph?showLinks=true')).json();
+    assert.deepEqual(graph.links.map(link => link.type), ['first', 'second']);
+    assert.equal(graph.linkErrors, 1);
+    const stream = await (await fetch(base + '/api/graph/links')).text();
+    const batch = JSON.parse(/event: batch\ndata: (.+)/.exec(stream)[1]);
+    assert.deepEqual(batch, { links: graph.links, linkErrors: 1 });
+    assert.match(stream, /event: done/);
   });
 
   test('date-field selection reaches the page and link endpoints and detail includes creation date', async t => {

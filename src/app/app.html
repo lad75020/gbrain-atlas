@@ -233,14 +233,26 @@
             <label>End date <input type="date" [value]="endDate()" (change)="setDate('end', $any($event.target).value)" [attr.aria-invalid]="dateError() || null" /></label>
             @if (startDate() || endDate()) { <button type="button" class="outline" (click)="clearDates()">Clear dates</button> }
           </fieldset>
-          <button type="button" class="outline" (click)="load()" [disabled]="loading()">↻ Refresh</button>
+          @if (activeTab() === 'exact') {
+            <button type="button" class="outline atlas-icon-button rings-order" aria-label="Most links on outer rings"
+              [title]="'Most links on outer rings · ' + (mostLinksOutside() ? 'On' : 'Off')" [attr.aria-pressed]="mostLinksOutside()"
+              (click)="mostLinksOutside.set(!mostLinksOutside())">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 9a9 9 0 1 1-13-5M15.5 9a4.5 4.5 0 1 1-7.9 1.8M12 12l8-8m-5 0h5v5" /></svg>
+            </button>
+          }
+          <ng-container [ngTemplateOutlet]="graphRefresh" />
         </div>
         <div id="date-range-error" [hidden]="!dateError()" class="alert" role="alert">Start date must be on or before end date. The last valid filter is still shown.</div>
       } @else {
         <div class="toolbar">
-          <button type="button" class="outline" (click)="load()" [disabled]="loading()">↻ Refresh</button>
+          <ng-container [ngTemplateOutlet]="graphRefresh" />
         </div>
       }
+      <ng-template #graphRefresh>
+        <button type="button" class="outline atlas-icon-button" aria-label="Refresh graph" title="Refresh graph" (click)="load()" [disabled]="loading()">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10a8 8 0 1 0-2 8M20 4v6h-6" /></svg>
+        </button>
+      </ng-template>
       @if (error()) { <div class="alert" role="alert">{{ error() }} <button (click)="load()">Retry</button></div> }
       @if (loadingRemaining()) { <div class="graph-status" role="status"><span class="spinner" aria-hidden="true"></span> Loading the rest of the pages…</div> }
       @if (linksLoading()) { <div class="graph-status" role="status"><span class="spinner" aria-hidden="true"></span> Loading connections… You can keep exploring pages.</div> }
@@ -361,29 +373,25 @@
         @if (item.deletedAt) {
           @if (item.page.timeline) { <div class="section-heading">TIMELINE</div><div class="memory-text trash-timeline" tabindex="0" role="region" aria-label="Timeline details">{{ item.page.timeline }}</div> }
         } @else {
-        <div class="section-heading connections-heading">
-          CONNECTIONS
-          <button type="button" class="outline history-button" aria-label="Load connections" title="Load connections" [disabled]="connectionBusy() || (connectionFilter() === 'exact' && !connectionType().trim())" (click)="loadConnections(item.page)">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4" /></svg>
-          </button>
-        </div>
+        <div class="section-heading">CONNECTIONS</div>
         <div class="traversal-controls">
           @if (item.page.type === 'project') {
-            <label>Scope <select [ngModel]="connectionMode()" (ngModelChange)="connectionMode.set($event); clearConnections()">
+            <label>Scope <select [ngModel]="connectionMode()" (ngModelChange)="connectionMode.set($event); reloadConnections()">
               <option value="connected">Connected pages</option><option value="descendants">Project descendants</option>
             </select></label>
           }
           @if (connectionMode() !== 'descendants') {
-            <label>Depth <input [ngModel]="connectionDepth()" (ngModelChange)="connectionDepth.set($event); clearConnections()" placeholder="1 or all"></label>
+            <label>Depth <input [value]="connectionDepth()" (change)="connectionDepth.set($any($event.target).value); reloadConnections()" (keydown.enter)="$any($event.target).blur()" placeholder="1 or all"></label>
           }
-          <label>Direction <select [ngModel]="connectionDirection()" (ngModelChange)="connectionDirection.set($event); clearConnections()">
+          <label>Direction <select [ngModel]="connectionDirection()" (ngModelChange)="connectionDirection.set($event); reloadConnections()">
             <option value="both">Both</option><option value="incoming">Incoming</option><option value="outgoing">Outgoing</option>
           </select></label>
-          <label>Link type <select [ngModel]="connectionFilter()" (ngModelChange)="connectionFilter.set($event); clearConnections()">
+          <label>Link type <select [ngModel]="connectionFilter()" (ngModelChange)="connectionFilter.set($event); reloadConnections()">
             <option value="any">Any type</option><option value="untyped">Untyped</option><option value="exact">Exact type</option>
           </select></label>
           @if (connectionFilter() === 'exact') {
-            <label>Exact type <input [ngModel]="connectionType()" (ngModelChange)="connectionType.set($event); clearConnections()"></label>
+            <label>Exact type <input [value]="connectionType()" (change)="connectionType.set($any($event.target).value); reloadConnections()" (keydown.enter)="$any($event.target).blur()"></label>
+            @if (!connectionType().trim()) { <p>Enter a link type to see matching connections.</p> }
           }
           <p>
             @if (connectionMode() === 'descendants') {
@@ -394,27 +402,27 @@
           </p>
         </div>
         @if (connectionBusy()) { <p role="status">Reading connections… Results appear as they are found.</p> }
-        @if (connectionError()) { <p role="alert">{{ connectionError() }}</p> }
+        @if (connectionError()) { <p role="alert">{{ connectionError() }} <button type="button" class="outline" (click)="reloadConnections()">Retry</button></p> }
         @if (connections(); as nodes) {
           <div class="connections">
             <p>{{ nodes.length }} {{ connectionMode() === 'descendants' ? 'descendants' : 'connected pages' }}</p>
-            @if (nodes[connectionIndex()]; as node) {
-              <button type="button" (click)="select(node.slug, node.source_id)">
-                <span class="connection-icon">↗</span><span><strong>{{ node.slug }}</strong>
-                <small>{{ node.source_id }} · depth {{ node.depth }} · {{ node.via }} · {{ node.type || 'untyped' }}</small>
-                @if (node.source) { <small>{{ node.source }}</small> }</span>
-              </button>
-            }
           </div>
-          @if (nodes.length) {
-            <div class="connection-pagination">
+          @if (nodes[connectionIndex()]; as node) {
+            <div class="connection-pagination" role="group" aria-label="Browse connections">
               <button type="button" class="outline history-button" aria-label="Previous connection" title="Previous connection" [disabled]="connectionIndex() === 0" (click)="navigateConnection(-1)">
                 <span aria-hidden="true">←</span>
               </button>
-              <span aria-live="polite">{{ connectionIndex() + 1 }} / {{ nodes.length }}</span>
+              <div class="connections">
+                <button type="button" (click)="select(node.slug, node.source_id)">
+                  <span class="connection-icon">↗</span><span><strong>{{ node.slug }}</strong>
+                  <small>{{ node.source_id }} · depth {{ node.depth }} · {{ node.via }} · {{ node.type || 'untyped' }}</small>
+                  @if (node.source) { <small>{{ node.source }}</small> }</span>
+                </button>
+              </div>
               <button type="button" class="outline history-button" aria-label="Next connection" title="Next connection" [disabled]="connectionIndex() >= nodes.length - 1" (click)="navigateConnection(1)">
                 <span aria-hidden="true">→</span>
               </button>
+              <span class="connection-position" aria-live="polite">{{ connectionIndex() + 1 }} / {{ nodes.length }}</span>
             </div>
           }
         }

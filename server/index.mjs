@@ -24,6 +24,15 @@ import { createAuthoring, extractionReview, inspectPage, learnedReview, pageBase
 
 const app = express();
 app.disable('x-powered-by');
+const atlasHost = /^(?:127\.0\.0\.1|localhost|[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.tail4d2ab4\.ts\.net)(?::(\d{1,5}))?$/i;
+app.use((req, res, next) => {
+  const hosts = req.headersDistinct.host;
+  const match = hosts?.length === 1 && atlasHost.exec(hosts[0]);
+  if (!match || (match[1] !== undefined && (+match[1] < 1 || +match[1] > 65535))) {
+    return res.status(403).json({ error: 'Invalid Atlas Host' });
+  }
+  next();
+});
 app.use(atlasPerformance.middleware.bind(atlasPerformance));
 app.use((req, res, next) => {
   res.set('Cache-Control', 'no-store');

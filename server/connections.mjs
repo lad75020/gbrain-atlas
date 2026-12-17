@@ -26,29 +26,40 @@ export async function readExactPage(call, target, signal, extra = {}) {
   return page;
 }
 
+const hasContinuation = row => row?.truncated || row?.has_more || row?.next_cursor != null;
+
+export async function* readLinkWindows(call, name, args, signal) {
+  const cursors = new Set();
+  let cursor;
+  do {
+    const rows = await graphRead(call, name, {
+      ...args, limit: 100, ...(cursor && { cursor }),
+    }, signal);
+    signal?.throwIfAborted();
+    if (!Array.isArray(rows)) throw incomplete('GBrain did not return a complete link window.');
+    const continuation = rows.at(-1)?.next_cursor;
+    if (rows.slice(0, -1).some(hasContinuation)) {
+      throw incomplete('GBrain returned a misplaced link continuation.');
+    }
+    const truncated = rows.notices?.some(notice => notice.code === 'listing_truncated') ||
+      hasContinuation(rows.at(-1));
+    if (truncated && (typeof continuation !== 'string' || !continuation.trim() ||
+        continuation !== continuation.trim() || /[\x00-\x1f\x7f]/.test(continuation) || cursors.has(continuation))) {
+      throw incomplete('GBrain did not provide a usable link continuation.');
+    }
+    yield rows;
+    cursor = truncated ? continuation : undefined;
+    if (cursor) cursors.add(cursor);
+  } while (cursor);
+}
+
 export async function readEdges(call, target, direction, signal) {
   const outgoing = direction === 'outgoing';
   const name = outgoing ? 'get_links' : 'get_backlinks';
   const edges = [];
-  const cursors = new Set();
   const seen = new Set();
-  let cursor;
-  do {
-    signal?.throwIfAborted();
-    const rows = await graphRead(call, name, {
-      slug: target.slug, source_id: target.source_id, limit: 100, ...(cursor && { cursor }),
-    }, signal);
-    if (!Array.isArray(rows)) throw incomplete('GBrain did not return a complete link window.');
-    const continuation = rows.at(-1)?.next_cursor;
-    const truncated = rows.notices?.some(notice => notice.code === 'listing_truncated') ||
-      rows.some(row => row?.truncated || row?.has_more || row?.next_cursor != null);
-    if (truncated && (typeof continuation !== 'string' || !continuation.trim() || cursors.has(continuation))) {
-      throw incomplete('GBrain did not provide a usable link continuation.');
-    }
-    for (const [index, row] of rows.entries()) {
-      if (index < rows.length - 1 && (row?.truncated || row?.has_more || row?.next_cursor != null)) {
-        throw incomplete('GBrain returned a misplaced link continuation.');
-      }
+  for await (const rows of readLinkWindows(call, name, { slug: target.slug, source_id: target.source_id }, signal)) {
+    for (const row of rows) {
       const from = endpoint(row, 'from'), to = endpoint(row, 'to');
       if (!graphIdentity(from) || !graphIdentity(to) ||
           identity(outgoing ? from : to) !== identity(target) ||
@@ -62,9 +73,7 @@ export async function readEdges(call, target, direction, signal) {
       seen.add(key);
       edges.push(edge);
     }
-    cursor = truncated ? continuation : undefined;
-    if (cursor) cursors.add(cursor);
-  } while (cursor);
+  }
   return edges;
 }
 

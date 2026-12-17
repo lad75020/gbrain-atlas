@@ -18,6 +18,8 @@ const timeoutMs = 600000;
 const statusDeadlineMs = 3000;
 const queueStatusDeadlineMs = 6000;
 const statusIntervalMs = 1500;
+const backlogRetryMinMs = 5000;
+const backlogRetryMaxMs = 60_000;
 const idleQueueIntervalMs = 15_000;
 const autoJobDeadlineMs = 12 * 60_000;
 const autoJobReadLimit = 3;
@@ -255,8 +257,10 @@ export function createAtomDrain(call, {
       session.acceptance = undefined;
       return;
     }
-    let result;
-    if (session.job) {
+    // Keep verified completion across backlog retries without applying the
+    // running-job deadline to a job that has already finished.
+    let result = session.completedResult;
+    if (session.job && !result) {
       if (now() >= session.until) return stop('Timed out waiting for the atom extraction job.');
       const job = await readTracked(session.job, signal(statusDeadlineMs));
       if (auto !== session) return;
@@ -278,7 +282,8 @@ export function createAtomDrain(call, {
           (result.failure_count !== undefined && !count(result.failure_count))) {
         return stop('Atlas could not verify a successful atom extraction result.');
       }
-    } else if (tracked && (inProgress(tracked.state) || tracked.state === 'unavailable')) {
+      session.completedResult = result;
+    } else if (!session.job && tracked && (inProgress(tracked.state) || tracked.state === 'unavailable')) {
       const previous = tracked;
       await previous.refresh;
       if (auto !== session) return;
@@ -292,7 +297,13 @@ export function createAtomDrain(call, {
     if (auto !== session) return;
     backlog = fresh?.total ?? null;
     atomBacklog = fresh?.target ?? null;
-    if (!fresh) return stop('Atlas could not verify the fresh page backlog for the configured source.');
+    if (!fresh) {
+      session.backlogRetryMs = Math.min(backlogRetryMaxMs, (session.backlogRetryMs ?? backlogRetryMinMs / 2) * 2);
+      reason = 'Atlas could not verify the atom backlog for the configured source. Retrying the check automatically; no new extraction will start until verified.';
+      return;
+    }
+    session.backlogRetryMs = undefined;
+    reason = null;
     // The job's remaining count is for pages in this source. Its extracted
     // atom count can include transcripts, so it cannot prove page progress.
     const progressed = result && count(result.remaining) && count(result.batches) &&
@@ -301,6 +312,7 @@ export function createAtomDrain(call, {
       return stop('The atom extraction batch made no verified page backlog progress.');
     }
     session.job = undefined;
+    session.completedResult = undefined;
     if (links) {
       linkBacklog = await links.backlog(signal(atomBacklogDeadlineMs));
       if (auto !== session) return;
@@ -328,7 +340,7 @@ export function createAtomDrain(call, {
       }).finally(() => {
         tick = undefined;
         onChange();
-        if (auto === session) scheduleTick(session, statusIntervalMs);
+        if (auto === session) scheduleTick(session, session.backlogRetryMs ?? statusIntervalMs);
       });
       return tick;
     }, delay);

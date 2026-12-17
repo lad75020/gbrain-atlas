@@ -12,11 +12,13 @@ function fixture(options = {}) {
   const submissions = [];
   const jobs = new Map();
   const timers = new Set();
+  const delays = [];
   const interlock = createDrainInterlock();
   let time = Date.parse('2026-03-01T12:00:00Z');
   const state = { backlog: 4, extra: [], verification: null, queueGate: null, sources: ['brain'] };
   const drain = createAtomDrain(async (tool, args) => {
     calls.push([tool, args]);
+    if (tool === 'run_doctor' && state.doctorUnavailable) throw new Error('Temporary Doctor failure');
     if (tool === 'run_doctor') return state.doctor ?? {
       checks: [{ name: 'extract_atoms_backlog', status: 'ok', details: { backlog: state.backlog } }],
     };
@@ -34,7 +36,7 @@ function fixture(options = {}) {
     return (args.status ? rows.filter(row => row.status === args.status) : rows).slice(0, args.limit);
   }, {
     cli: '/fixture/gbrain', trustedMcp: true, interlock, now: () => time,
-    schedule: fn => { timers.add(fn); return fn; }, cancel: fn => timers.delete(fn),
+    schedule: (fn, delay) => { timers.add(fn); delays.push(delay); return fn; }, cancel: fn => timers.delete(fn),
     execute: async (file, args, opts) => {
       assert.equal(file, '/fixture/gbrain');
       assert.deepEqual(args.slice(0, 13), ['jobs', 'submit', 'extract-atoms-drain', '--params', '{"sourceId":"brain","window":120}',
@@ -62,7 +64,7 @@ function fixture(options = {}) {
     await fn();
   };
   const finish = (id, result, status = 'completed') => jobs.set(id, { ...jobs.get(id), status, result });
-  return { drain, state, calls, submissions, jobs, tick, finish, interlock, timers };
+  return { drain, state, calls, submissions, jobs, tick, finish, interlock, timers, delays };
 }
 
 test('auto waits for a delayed correlated job and continues without duplicate submission', async () => {
@@ -194,6 +196,44 @@ test('fresh backlog and exact successful job ordering with no polling lease', as
   assert.equal(f.timers.size, 0);
 });
 
+test('auto resumes after a transient Doctor failure following a successful drain', async () => {
+  const f = fixture();
+  f.drain.setAuto(true);
+  await f.tick();
+  f.finish(1, done(2));
+  f.state.doctorUnavailable = true;
+  await f.tick();
+  assert.equal(f.drain.autoStatus().enabled, true);
+  assert.equal(f.drain.autoStatus().atomBacklog, null);
+  assert.match(f.drain.autoStatus().reason, /retry/i);
+  assert.deepEqual((await f.drain.status()).job, { id: 1, state: 'completed' });
+  assert.deepEqual(f.submissions, [1]);
+  assert.equal(f.delays.at(-1), 5000);
+  // The completed job no longer has a running-job deadline.
+  await f.tick(12 * 60_000);
+  assert.equal(f.drain.autoStatus().enabled, true);
+  assert.deepEqual(f.submissions, [1]);
+  f.state.doctorUnavailable = false;
+  f.state.backlog = 2;
+  await f.tick(10000);
+  assert.equal(f.drain.autoStatus().reason, null);
+  assert.deepEqual(f.submissions, [1, 2]);
+});
+
+test('persistent missing backlog backs off without submitting and Off cancels the retry', async () => {
+  const f = fixture();
+  f.state.doctorUnavailable = true;
+  f.drain.setAuto(true);
+  for (const delay of [5000, 10000, 20000, 40000, 60000, 60000]) {
+    await f.tick(f.delays.at(-1));
+    assert.equal(f.drain.autoStatus().enabled, true);
+    assert.equal(f.delays.at(-1), delay);
+  }
+  assert.deepEqual(f.submissions, []);
+  f.drain.setAuto(false);
+  assert.equal(f.timers.size, 0);
+});
+
 test('a transient job read failure does not stop automatic extraction or queue a duplicate', async () => {
   const f = fixture();
   f.drain.setAuto(true);
@@ -231,7 +271,7 @@ test('zero, unknown or ambiguous backlog never submits', async () => {
     Object.assign(f.state, change);
     f.drain.setAuto(true);
     await f.tick();
-    assert.equal(f.drain.autoStatus().enabled, false);
+    assert.equal(f.drain.autoStatus().enabled, change.backlog !== 0);
     assert.deepEqual(f.submissions, []);
   }
 });
