@@ -648,8 +648,8 @@ if (process.argv.includes('--serve-jobs-fixture')) {
     return status;
   }
 
-  async function connectSocket(t, base) {
-    const ws = new WebSocket(base.replace('http:', 'ws:') + '/api/ws', { origin: base });
+  async function connectSocket(t, base, options = {}) {
+    const ws = new WebSocket(base.replace('http:', 'ws:') + '/api/ws', { origin: base, ...options });
     t.after(() => ws.terminate());
     const frames = [];
     const events = new EventEmitter();
@@ -920,18 +920,31 @@ if (process.argv.includes('--serve-jobs-fixture')) {
       'Content-Type: application/json', 'Sec-Fetch-Site: same-origin'], 'DELETE'), 403);
   });
 
-  test('WebSocket upgrade enforces exact local origins', { timeout: 12_000 }, async t => {
+  test('WebSocket upgrade allows only exact local and Atlas tailnet origins', { timeout: 12_000 }, async t => {
     const devOrigin = 'http://127.0.0.1:4200';
+    const origin = 'https://mac-studio.tail4d2ab4.ts.net:4318';
+    const host = new URL(origin).host;
     const fixture = await startFixture({ devOrigin });
     t.after(fixture.stop);
     const url = fixture.base.replace('http:', 'ws:') + '/api/ws';
-    for (const origin of [undefined, 'null', 'https://other.invalid', devOrigin + '0', 'http://localhost:4200']) {
-      const ws = new WebSocket(url, { origin, handshakeTimeout: 2000 });
+    for (const rejected of [undefined, 'null', 'https://other.invalid', devOrigin + '0', 'http://localhost:4200',
+      `http://${host}`, 'https://mac-studio.tail4d2ab4.ts.net', 'https://other.tail4d2ab4.ts.net:4318']) {
+      const ws = new WebSocket(url, { origin: rejected, headers: { Host: host }, handshakeTimeout: 2000 });
       assert.match((await once(ws, 'error'))[0].message, /403/);
     }
+    const badHost = new WebSocket(url, { origin, headers: { Host: 'other.invalid' }, handshakeTimeout: 2000 });
+    assert.match((await once(badHost, 'error'))[0].message, /403/);
     const dev = new WebSocket(url, { origin: devOrigin, handshakeTimeout: 2000 });
     t.after(() => dev.terminate());
     await once(dev, 'open');
+    for (const headers of [{ Host: host }, {}]) {
+      const client = await connectSocket(t, fixture.base, { origin, headers });
+      client.send({ type: 'call', id: 'read', op: 'settings.transport' });
+      assert.equal((await client.next(frame => frame.id === 'read')).status, 200);
+      client.send({ type: 'call', id: 'write', op: 'settings.transport.save', body: { transport: 'http' } });
+      assert.equal((await client.next(frame => frame.id === 'write')).status, 200);
+    }
+    assert.match((await fetch(`${fixture.base}/`)).headers.get('content-security-policy'), /wss:\/\/mac-studio\.tail4d2ab4\.ts\.net:4318\b/);
   });
 
   test('source-qualified traversal and discovery use fixture MCP windows, evidence and local write gates', { timeout: 18000 }, async t => {

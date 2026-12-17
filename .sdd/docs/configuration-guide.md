@@ -29,6 +29,8 @@ Sources: [startup](../../server/index.mjs), [MCP adapter](../../server/gbrain.mj
 
 ## Build and proxy
 
+Tailscale Serve forwards `https://mac-studio.tail4d2ab4.ts.net:4318` to Atlas on IPv4 loopback. That exact browser origin can use all registered WebSocket operations, including writes; this relies on the tailnet for remote access control. No other remote browser origin is accepted. Direct HTTP write checks and upstream GBrain permissions are unchanged.
+
 [Angular configuration](../../angular.json) selects production optimization, output hashing and bundle budgets by default; development builds enable source maps. [Dev proxy](../../proxy.conf.json) forwards HTTP `/api` and WS `/api/ws` to port 4318. A different backend port requires matching proxy targets for dev use. The browser's System/Dark/Light choice is saved locally when explicitly selected. Graph and inspector state are session UI state.
 
 See [deployment](deployment-guide.md) and [API guards](api-reference.md#shared-guards-and-outcomes).

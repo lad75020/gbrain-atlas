@@ -1,4 +1,4 @@
-import { attachWebSocket, createTopics } from './websocket.mjs';
+import { atlasTailnetOrigin, attachWebSocket, createTopics } from './websocket.mjs';
 import { createJobCancellation, readJobManager } from './job-manager.mjs';
 import express from 'express';
 import { randomUUID } from 'node:crypto';
@@ -39,7 +39,7 @@ app.use((req, res, next) => {
   res.set('X-Content-Type-Options', 'nosniff');
   res.set('Referrer-Policy', 'no-referrer');
   const port = req.socket.localPort;
-  res.set('Content-Security-Policy', `default-src 'self'; connect-src 'self' ws://127.0.0.1:${port} ws://localhost:${port}; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`);
+  res.set('Content-Security-Policy', `default-src 'self'; connect-src 'self' ws://127.0.0.1:${port} ws://localhost:${port} ${atlasTailnetOrigin.replace(/^https:/, 'wss:')}; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`);
   next();
 });
 

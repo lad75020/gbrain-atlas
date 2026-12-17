@@ -8,6 +8,8 @@ const maxInflight = 24;
 const maxSubscriptions = 8;
 const maxTotalInflight = 128;
 const failure = (status, error) => ({ status, data: { error } });
+export const atlasTailnetOrigin = 'https://mac-studio.tail4d2ab4.ts.net:4318';
+const atlasTailnetHost = new URL(atlasTailnetOrigin).host;
 const upstreamFailure = 'GBrain request failed. Check that the local GBrain MCP service is available.';
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
@@ -171,7 +173,9 @@ export function attachWebSocket(server, operations, topics, devOrigin) {
     const localHost = host === `127.0.0.1:${port}` || host === `localhost:${port}`;
     const sameOrigin = localHost && origin === `http://${host}`;
     const dev = allowedDev && origin === allowedDev && (localHost || `http://${host}` === allowedDev);
-    if (req.url !== '/api/ws' || socket.remoteAddress !== '127.0.0.1' || (!sameOrigin && !dev) || wss.clients.size >= 32) {
+    // Tailscale Serve terminates TLS and forwards here over IPv4 loopback.
+    const tailnet = origin === atlasTailnetOrigin && (host === atlasTailnetHost || localHost);
+    if (req.url !== '/api/ws' || socket.remoteAddress !== '127.0.0.1' || (!sameOrigin && !dev && !tailnet) || wss.clients.size >= 32) {
       socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
       return;
     }

@@ -87,7 +87,7 @@ See [authoring handlers](../../server/authoring.mjs) and [browser API](../../src
 
 ## WebSocket protocol
 
-Upgrade at `GET /api/ws`. IPv4 loopback and exact local Host/Origin checks apply, with one optional exact Angular origin. Upgrade refusals are HTTP 403. Static assets and the SPA fallback are served over HTTP. Unknown GET paths can reach the SPA fallback.
+Upgrade at `GET /api/ws` over an IPv4 loopback connection to Atlas. The guard accepts the matching local HTTP origin, one optional exact Angular origin, or the [configured-in-source Atlas HTTPS origin](configuration-guide.md#build-and-proxy) through Tailscale Serve. All registered WebSocket operations are available on an accepted connection, subject to their own application and upstream checks. Upgrade refusals are HTTP 403. Static assets and the SPA fallback are served over HTTP. Unknown GET paths can reach the SPA fallback.
 
 ```text
 client  {type:"call",id,op,query?,body?}

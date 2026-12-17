@@ -13,7 +13,7 @@ flowchart LR
   Atlas -->|"Transport preference"| Settings["Private local settings file"]
 ```
 
-Angular signals hold tab, graph, inspector, and workflow state. Separate layout modules serve each graph view. The browser API adapters use a single socket with request IDs, stream events and subscriptions. Express serves the browser build, retains JSON/SSE endpoints and shares registered handlers between transports. HTTP middleware checks local write origin and request encoding. WebSocket applies exact loopback upgrade checks and frame/body bounds. The endpoint is intended for local use and contains no per-user authentication. See [workspace](../../src/app/app.ts), [layouts](../../src/app/graph-layout.ts), [Galaxy](../../src/app/galaxy.ts), [browser socket](../../src/app/atlas-socket.ts) and [server](../../server/index.mjs).
+Angular signals hold tab, graph, inspector, and workflow state. Separate layout modules serve each graph view. The browser API adapters use a single socket with request IDs, stream events and subscriptions. Express serves the browser build, retains JSON/SSE endpoints and shares registered handlers between transports. HTTP middleware checks local write origin and request encoding. WebSocket requires an IPv4 loopback connection, validates the browser origin (including the [exact Atlas HTTPS origin](configuration-guide.md#build-and-proxy) via Tailscale Serve), and enforces frame/body bounds. Atlas has no per-user authentication; remote WebSocket access relies on the tailnet. See [workspace](../../src/app/app.ts), [layouts](../../src/app/graph-layout.ts), [Galaxy](../../src/app/galaxy.ts), [browser socket](../../src/app/atlas-socket.ts) and [server](../../server/index.mjs).
 
 ## Data flow
 
