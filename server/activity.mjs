@@ -11,7 +11,7 @@ export function activityRange(start, end, field) {
 const serializeDay = ({ date, counts }) => ({ date, counts: [...counts].sort(([a], [b]) => a.localeCompare(b))
   .map(([type, count]) => ({ type, count })) });
 
-export async function pageActivity(call, range, signal, onProgress) {
+export async function pageActivity(call, range, signal, onProgress, includeDate = () => true) {
   const days = [];
   for (let time = range.from; time < range.until; time += dayMs) {
     days.push({ date: new Date(time).toISOString().slice(0, 10), counts: new Map() });
@@ -23,9 +23,9 @@ export async function pageActivity(call, range, signal, onProgress) {
     changed.clear();
   }), onMatch(page, time) {
     const key = JSON.stringify([page.source_id || 'brain', page.slug]);
-    if (seen.has(key)) return;
-    seen.add(key);
     const day = days[Math.floor((time - range.from) / dayMs)];
+    if (!includeDate(day.date) || seen.has(key)) return;
+    seen.add(key);
     const { counts } = day;
     if (onProgress) changed.add(day);
     const type = page.type || 'page';

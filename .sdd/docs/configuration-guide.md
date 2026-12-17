@@ -21,6 +21,8 @@ Sources: [startup](../../server/index.mjs), [MCP adapter](../../server/gbrain.mj
 
 ## Transport and settings
 
+Atlas stores Activity counts in `<ATLAS_SETTINGS_PATH>.activity-history.json` (by default `~/.config/gbrain-atlas/settings.json.activity-history.json`). The private file contains aggregate counts only. The first request for a range backfills missing days. Creation backfills may still scan the inventory if GBrain cannot filter by creation date.
+
 - Settings defaults to HTTP when the file is absent. A switch probes candidate stats first, saves the selected transport atomically and retires the previous stdio client after its active readers leave. Busy writes, maintenance, automatic extraction and another switch can block switching. Connectivity alone does not establish that the CLI and wrapper point to the same brain.
 - The settings file must be a regular, user-owned file at most 1 KiB with no group/other permissions. Atlas rejects a symlink at the file itself, writes private temporary files and atomically renames them.
 - General reads follow the selected transport. Canvas graph/stream/link retry always use the local stdio pool. Native stdio and model commands have installation-specific executable, working directory and environment constants in source. No runtime setting overrides those constants.

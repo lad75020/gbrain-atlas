@@ -834,23 +834,24 @@ if (process.argv.includes('--serve-jobs-fixture')) {
   test('Activity streams counts before the next page finishes and reports interruption', { timeout: 15_000 }, async t => {
     let release;
     let rejectPage = false;
-    const first = Array.from({ length: 100 }, (_, i) => ({ ...sample, slug: `fixture/activity-${i}` }));
+    const today = new Date().toISOString().slice(0, 10);
+    const first = Array.from({ length: 100 }, (_, i) => ({ ...sample, slug: `fixture/activity-${i}`, updated_at: `${today}T00:00:00Z` }));
     const fixture = await startFixture({ operations: {
       gbrain_list_pages: async ({ offset }) => {
         if (!offset) return first;
         await new Promise(resolve => { release = resolve; });
-        return rejectPage ? { error: 'unavailable' } : [first[0], { ...sample, slug: 'fixture/new' }];
+        return rejectPage ? { error: 'unavailable' } : [first[0], { ...first[0], slug: 'fixture/new' }];
       },
     } });
     t.after(fixture.stop);
     const client = await connectSocket(t, fixture.base);
-    for (const fail of [false, true]) {
+    for (const fail of [true, false]) {
       rejectPage = fail;
       const id = `activity-${fail}`;
-      client.send({ type: 'call', id, op: 'pages.activity.stream', query: { start: '2026-03-01', end: '2026-03-02' } });
+      client.send({ type: 'call', id, op: 'pages.activity.stream', query: { start: today, end: today } });
       try {
         const firstBatch = await client.next(frame => frame.id === id && frame.event === 'days');
-        assert.deepEqual(firstBatch.data.days, [{ date: '2026-03-01', counts: [{ type: 'note', count: 100 }] }]);
+        assert.deepEqual(firstBatch.data.days, [{ date: today, counts: [{ type: 'note', count: 100 }] }]);
         assert.equal(client.frames.some(frame => frame.id === id && frame.event === 'done'), false);
         for (let i = 0; i < 50 && !release; i++) await new Promise(resolve => setTimeout(resolve, 10));
         assert.ok(release);
@@ -862,6 +863,25 @@ if (process.argv.includes('--serve-jobs-fixture')) {
       }
       assert.equal((await client.next(frame => frame.id === id && frame.type === 'result')).status, fail ? 502 : 200);
     }
+  });
+
+  test('Activity streams saved history without contacting GBrain again', { timeout: 12_000 }, async t => {
+    let reads = 0;
+    const fixture = await startFixture({ operations: {
+      gbrain_list_pages: () => { reads++; return [sample]; },
+    } });
+    t.after(fixture.stop);
+    const query = { start: '2026-03-01', end: '2026-03-01' };
+    const response = await fetch(`${fixture.base}/api/pages/activity?${new URLSearchParams(query)}`);
+    assert.equal(response.status, 200);
+    const expected = await response.json();
+    assert.deepEqual(expected.days, [{ date: query.start, counts: [{ type: 'note', count: 1 }] }]);
+    const client = await connectSocket(t, fixture.base);
+    client.send({ type: 'call', id: 'warm', op: 'pages.activity.stream', query });
+    assert.deepEqual((await client.next(frame => frame.id === 'warm' && frame.event === 'days')).data, expected);
+    await client.next(frame => frame.id === 'warm' && frame.event === 'done');
+    assert.equal((await client.next(frame => frame.id === 'warm' && frame.type === 'result')).status, 200);
+    assert.equal(reads, 1);
   });
 
   test('WebSocket drain subscribers share upstream job updates', { timeout: 12_000 }, async t => {

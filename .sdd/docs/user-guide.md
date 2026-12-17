@@ -30,7 +30,7 @@ The browser fixture launcher and integration tests live in [atlas-http.test.mjs]
 
 | Tab | How to use it |
 | --- | --- |
-| **Activity** | Choose Creations or Updates and apply an inclusive UTC date range of up to 366 days. Each bar stacks all page types by their graph colors. Select a day for exact counts. Updates count currently visible pages by their most recent update, not every edit. |
+| **Activity** | Choose Creations or Updates and apply an inclusive UTC date range of up to 366 days. Each bar stacks page types by their graph colors. Saved counts appear first, then missing days and today fill in. Past counts are snapshots; Updates counts pages by their latest update at collection time, not every edit. |
 | **Exact Rings** | See every matching page by exact degree. Drag to pan and use the zoom buttons. Filter on update or creation dates using inclusive UTC bounds. Either date can be blank. An invalid range keeps the last valid view. |
 | **Galaxy** | Drag or use arrow keys to orbit the 3D sphere projection. Use the zoom buttons and select a sphere or choose a page from the inspector dropdown. Sphere size and heat reflect visible relationships. |
 | **Server-ranked hubs** | Choose a page type and inspect live rankings by incoming and outgoing relationships. Distinct neighbors are reported separately and mentions are excluded. Check the coverage notice before interpreting the ranks. |

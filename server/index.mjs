@@ -6,9 +6,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
 import { createGBrainClient, asPage, asLink, configuredMcpUrl, defaultMcpUrl } from './gbrain.mjs';
 import { loadAllPages, loadAllLinks, parseDateRange } from './graph.mjs';
-import { activityRange, pageActivity } from './activity.mjs';
+import { activityRange } from './activity.mjs';
+import { createActivityHistory } from './activity-history.mjs';
 import { createGraphStdioPool } from './graph-stdio.mjs';
-import { createSettings } from './settings.mjs';
+import { createSettings, settingsPath } from './settings.mjs';
 import { createAtomDrain } from './atom-drain.mjs';
 import { createDrainInterlock } from './drain-health.mjs';
 import { createStalePageRepair } from './stale-page-repair.mjs';
@@ -65,7 +66,7 @@ const invalidateHealth = () => {
   changed('health', 'backlog');
 };
 
-let settings, graph;
+let settings, graph, readActivity;
 const graphRoute = fn => route(async (req, res) => {
   const controller = new AbortController();
   const abort = () => controller.abort();
@@ -100,7 +101,7 @@ operation('operations.health', 'get', '/api/health/operations', brainRoute(async
 operation('pages.activity', 'get', '/api/pages/activity', graphRoute(async (req, res, call, signal) => {
   const range = activityRange(req.query.start, req.query.end, req.query.dateField);
   if (!range) return res.status(400).json({ error: 'Choose a valid date range of up to 366 days.' });
-  res.json(await pageActivity(call, range, signal));
+  res.json(await readActivity(call, range, signal));
 }));
 
 operation('pages.activity.stream', 'get', '/api/pages/activity/stream', graphRoute(async (req, res, call, signal) => {
@@ -110,7 +111,7 @@ operation('pages.activity.stream', 'get', '/api/pages/activity/stream', graphRou
   res.flushHeaders();
   const send = res.event ?? ((event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
   try {
-    await pageActivity(call, range, signal, data => send('days', data));
+    await readActivity(call, range, signal, data => send('days', data));
     if (!signal.aborted) send('done', null);
   } catch (error) {
     if (signal.aborted) return;
@@ -622,6 +623,7 @@ app.use((error, _req, res, _next) => {
 
 export function startAtlas({ trustedOperationsMcpUrl = defaultMcpUrl, stdio, graphStdio, executeModel, readTrashLinkCounts, reviewTrash } = {}) {
   graph = createGraphStdioPool(graphStdio);
+  readActivity = createActivityHistory(`${settingsPath(process.env.ATLAS_SETTINGS_PATH)}.activity-history.json`);
   discovery = createProjectDiscovery(() => changed('discovery'));
   const url = configuredMcpUrl();
   const trustedMcp = /^http:\/\/127\.0\.0\.1:\d{1,5}\/mcp$/.test(trustedOperationsMcpUrl) &&

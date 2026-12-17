@@ -26,7 +26,7 @@ function realDirectory(path) {
   }
 }
 
-function settingsPath(path = join(homedir(), '.config', 'gbrain-atlas', 'settings.json')) {
+export function settingsPath(path = join(homedir(), '.config', 'gbrain-atlas', 'settings.json')) {
   const invalid = 'ATLAS_SETTINGS_PATH must be an absolute path outside the Atlas worktree';
   if (!isAbsolute(path)) throw new Error(invalid);
   const target = join(realDirectory(dirname(resolve(path))), basename(path));
