@@ -53,7 +53,7 @@
 
 @media (forced-colors: none) {
   /* Override component skins, not their layout, typography, or native affordances. */
-  .shell[data-theme] :is(button, select, textarea, summary, input:not([type=checkbox],[type=radio],[type=range],[type=color],[type=file],[type=hidden]), .tags .tag, .results) {
+  .shell[data-theme] :is(button, select, textarea, summary, input:not([type=checkbox],[type=radio],[type=range],[type=color],[type=file],[type=hidden]), .tags .tag, .results):where(:not(atlas-activity .bar)) {
     --lg-fill: var(--lg-control);
     background-image: var(--lg-highlight, linear-gradient(transparent, transparent)), var(--lg-fill) !important;
     border-radius: var(--lg-radius-sm) !important;
@@ -61,7 +61,6 @@
   }
 
   .shell[data-theme] .search input { box-shadow: none !important; }
-  .shell[data-theme] atlas-activity .bar { background-image: none !important; box-shadow: none !important; border-radius: 0 !important; }
   .shell[data-theme] :is(.results, [role=tooltip]) { border-radius: var(--lg-radius-md) !important; }
   .shell[data-theme] :is(input[type=checkbox], input[type=radio], input[type=range]) { accent-color: #16835d; }
   .shell[data-theme] input::file-selector-button {

@@ -3,7 +3,8 @@
 .filters, .legend { display: flex; flex-wrap: wrap; align-items: end; gap: .55rem .8rem; }
 .filters label { display: grid; gap: .3rem; font-size: .75rem; }
 .filters :is(input, select, button) { min-height: 36px; border: 1px solid var(--accent-border, #536b75); background: transparent; color: inherit; padding: .3rem .6rem; }
-.note, .day-detail { font-size: .8rem; line-height: 1.5; }
+.filters { margin-bottom: .8rem; }
+.day-detail { font-size: .8rem; line-height: 1.5; }
 .chart-state { min-height: 13rem; }
 .chart-loading { display: grid; place-items: center; }
 .chart-progress { display: flex; align-items: center; gap: .55rem; font-size: .8rem; }
@@ -15,13 +16,13 @@
 .chart { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .45rem; }
 .axis { display: flex; flex-direction: column; justify-content: space-between; padding-bottom: 1.3rem; text-align: end; font-size: .7rem; }
 .plot { overflow-x: auto; }
-.bars { display: grid; grid-template-columns: repeat(var(--days), minmax(2.65rem, 1fr)); }
+.bars { display: grid; grid-template-columns: repeat(var(--days), minmax(1.325rem, 1fr)); }
 .day { display: grid; grid-template-rows: 12rem 1.3rem; min-width: 0; text-align: center; }
-.bar { display: flex; flex-direction: column-reverse; align-items: stretch; border: 0; border-bottom: 1px solid var(--accent-border, #536b75); background: transparent; padding: 0 .36rem; }
+.bar { display: flex; flex-direction: column-reverse; align-items: stretch; justify-self: center; inline-size: max(.4rem, calc((100% - .72rem) * .34)); min-inline-size: 0; border: 0; border-bottom: 1px solid var(--accent-border, #536b75); background: transparent; padding: 0; }
 .bar:is(:hover, [aria-pressed=true]) { background: color-mix(in srgb, currentColor 9%, transparent); }
 .bar:focus-visible { outline-offset: -2px; }
 .bar span { flex: none; }
-.tick { align-self: center; font-size: .65rem; white-space: nowrap; }
+.tick { align-self: center; font-size: .325rem; white-space: nowrap; }
 .legend { list-style: none; padding: 0; margin: .8rem 0 0; font-size: .75rem; }
 .legend li { display: inline-flex; gap: .35rem; align-items: center; overflow-wrap: anywhere; }
 .legend i { width: .65rem; height: .65rem; border-radius: 2px; }

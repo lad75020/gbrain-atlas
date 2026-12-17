@@ -7,7 +7,6 @@
     <label>End date <input type="date" name="end" [ngModel]="end()" (ngModelChange)="end.set($event)" required></label>
     <button type="submit">Apply dates</button>
   </form>
-  <p class="note">Dates are inclusive and use UTC. Past days show saved counts; today refreshes on load. Updates count visible pages by their latest update date at the time of collection, not every edit.</p>
   @if (busy()) {
     <p class="chart-loading" [class.chart-state]="!days()" [class.chart-progress]="days()" role="status">
       <span class="spinner" aria-hidden="true"></span>
