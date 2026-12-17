@@ -18,7 +18,8 @@ import { PageTarget, TrashItem, PageHistory } from './models';
     dialog button{min-height:44px;padding:.4rem .8rem;border:1px solid var(--settings-border,#536b75);border-radius:6px;color:inherit;background:var(--settings-control,#1b2b35)}
     dialog button:hover{border-color:currentColor}
     li{margin-block:.65rem;overflow-wrap:anywhere} small{display:block} button{margin-block:.25rem}
-    .trash-view{display:flex;flex-direction:column;gap:.5rem;min-block-size:13rem;block-size:var(--trash-height, 22rem)}
+    .trash-view{display:flex;flex-direction:column;gap:.5rem;min-block-size:13rem;block-size:var(--trash-height, 22rem);font:inherit;font-size:13px;color:inherit}
+    .trash-view :is(.trash-open,.trash-restore,.trash-pager button,.trash-header button:not(.trash-flag)){font:inherit;color:inherit}
     .trash-header{display:flex;align-items:center;flex-wrap:wrap;gap:.25rem .75rem;flex-shrink:0}
     .trash-view > p{margin:0}
     .trash-spinner{display:inline-block;width:1em;height:1em;vertical-align:middle;border:2px solid currentColor;border-inline-end-color:transparent;border-radius:50%;animation:trash-spin .8s linear infinite}

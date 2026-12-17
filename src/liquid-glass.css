@@ -61,6 +61,7 @@
   }
 
   .shell[data-theme] .search input { box-shadow: none !important; }
+  .shell[data-theme] atlas-activity .bar { background-image: none !important; box-shadow: none !important; border-radius: 0 !important; }
   .shell[data-theme] :is(.results, [role=tooltip]) { border-radius: var(--lg-radius-md) !important; }
   .shell[data-theme] :is(input[type=checkbox], input[type=radio], input[type=range]) { accent-color: #16835d; }
   .shell[data-theme] input::file-selector-button {
@@ -75,7 +76,13 @@
     --lg-fill: var(--lg-active);
   }
   .shell[data-theme] button:is(.delete-page, .danger) { --lg-fill: var(--lg-danger); }
-  .shell[data-theme='light'] :is(.delete-page, .atom-toggle, .atlas-tabs button[aria-selected=true]) { color: #233f47; }
+  .shell[data-theme='light'] :is(.delete-page, .atlas-tabs button[aria-selected=true]) { color: #233f47; }
+  /* The extraction switch is an operational state, independent of the chosen accent. */
+  .shell[data-theme] .atom-toggle[aria-checked=true] {
+    --lg-fill: linear-gradient(160deg, #178365, #085c46);
+    color: #fff;
+    border-color: #2f9b72;
+  }
 
   .shell[data-theme] :is(dialog, [role=tooltip]) {
     background: var(--lg-modal-solid) !important;

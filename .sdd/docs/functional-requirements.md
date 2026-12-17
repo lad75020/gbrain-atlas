@@ -4,9 +4,9 @@ This describes behavior implemented in the current checkout. [User workflows](us
 
 ## Exploration and recovery
 
-- The workspace exposes seven tabs: Hub Overview, Exact Rings, Galaxy, Server-ranked hubs, Find missing project links, Search and Trash. The inspector remains available across tabs. Theme supports System, Dark and Light.
+- The workspace exposes seven tabs: Activity, Exact Rings, Galaxy, Server-ranked hubs, Find missing project links, Search and Trash. The inspector remains available across tabs. Theme supports System, Dark and Light.
 - Canvas pages arrive progressively, with links loaded after page listing. Type filters query the backend scope. Exact Rings supports inclusive UTC creation or update ranges. The ring views offer link visibility, linked-page filtering, neighborhood focus, zoom and reset. Exact Rings supports pan. Galaxy provides an orbitable projection.
-- Hubs in the overview use distinct visible neighbors and bounded bands. Exact Rings shows all matching pages, including isolated pages, with placement informed by degree. Server-ranked hubs request up to 50 entities of the selected type, defaulting to project, and return source-qualified ranks and coverage from GBrain.
+- Activity groups page creations or latest updates by UTC date and page type. Exact Rings shows all matching pages, including isolated pages, with placement informed by degree. Server-ranked hubs request up to 50 entities of the selected type, defaulting to project, and return source-qualified ranks and coverage from GBrain.
 - The inspector reads plain-text page memory and exact-source structured tags and timeline independently. Traversal accepts direction, exact or untyped link filters, and positive depth or all depths. Project descendants follows project associations and atom provenance. Traversal deduplicates by source and slug, validates cursor windows and terminates on incomplete scope or a deadline.
 - History navigation retains 10 displayed page identities. HTTP Version History filters a bounded upstream snapshot window by page ID. Soft delete uses exact revision and verifies a tombstone. Restore verifies exact tombstone timestamp, revision and restored identity. No UI for purge or restoring a version is implemented.
 

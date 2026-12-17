@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
 import { createGBrainClient, asPage, asLink, configuredMcpUrl, defaultMcpUrl } from './gbrain.mjs';
 import { loadAllPages, loadAllLinks, parseDateRange } from './graph.mjs';
+import { activityRange, pageActivity } from './activity.mjs';
 import { createGraphStdioPool } from './graph-stdio.mjs';
 import { createSettings } from './settings.mjs';
 import { createAtomDrain } from './atom-drain.mjs';
@@ -70,7 +71,7 @@ const graphRoute = fn => route(async (req, res) => {
   const abort = () => controller.abort();
   res.once('close', abort);
   try {
-    await fn(req, res, graph.call, AbortSignal.any([controller.signal, graph.signal]));
+    await fn(req, res, graph.call, AbortSignal.any([controller.signal, graph.signal, ...(req.signal ? [req.signal] : [])]));
   } finally {
     res.off('close', abort);
     abort();
@@ -94,6 +95,30 @@ operation('health', 'get', '/api/health', brainRoute(async (_req, res, { call })
 
 operation('operations.health', 'get', '/api/health/operations', brainRoute(async (_req, res, { health }) => {
   res.json(await health());
+}));
+
+operation('pages.activity', 'get', '/api/pages/activity', graphRoute(async (req, res, call, signal) => {
+  const range = activityRange(req.query.start, req.query.end, req.query.dateField);
+  if (!range) return res.status(400).json({ error: 'Choose a valid date range of up to 366 days.' });
+  res.json(await pageActivity(call, range, signal));
+}));
+
+operation('pages.activity.stream', 'get', '/api/pages/activity/stream', graphRoute(async (req, res, call, signal) => {
+  const range = activityRange(req.query.start, req.query.end, req.query.dateField);
+  if (!range) return res.status(400).json({ error: 'Choose a valid date range of up to 366 days.' });
+  res.set({ 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store, no-transform' });
+  res.flushHeaders();
+  const send = res.event ?? ((event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+  try {
+    await pageActivity(call, range, signal, data => send('days', data));
+    if (!signal.aborted) send('done', null);
+  } catch (error) {
+    if (signal.aborted) return;
+    console.error('Activity stream failed:', error);
+    if (res.event) return res.status(502).json({ error: 'Activity stream ended unexpectedly' });
+    send('failed', null);
+  }
+  if (!signal.aborted) res.end();
 }));
 
 operation('graph.read', 'get', '/api/graph', graphRoute(async (req, res, call, signal) => {

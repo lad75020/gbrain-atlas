@@ -1,0 +1,46 @@
+<section class="activity" aria-label="Page activity">
+  <form (ngSubmit)="load()" class="filters">
+    <label>Activity <select name="activity" [ngModel]="field()" (ngModelChange)="field.set($event); load()">
+      <option value="created">Creations</option><option value="updated">Updates</option>
+    </select></label>
+    <label>Start date <input type="date" name="start" [ngModel]="start()" (ngModelChange)="start.set($event)" required></label>
+    <label>End date <input type="date" name="end" [ngModel]="end()" (ngModelChange)="end.set($event)" required></label>
+    <button type="submit">Apply dates</button>
+  </form>
+  <p class="note">Dates are inclusive and use UTC. Updates count each visible page on its latest update date, not every edit.</p>
+  @if (busy()) {
+    <p class="chart-loading" [class.chart-state]="!days()" [class.chart-progress]="days()" role="status">
+      <span class="spinner" aria-hidden="true"></span>
+      @if (days()) { <span>Still counting · partial results</span> }
+      @else { <span class="visually-hidden">Loading page activity…</span> }
+    </p>
+  }
+  @if (error()) { <p [class.chart-state]="!days()" role="alert">{{ error() }}</p> }
+  @if (days(); as rows) {
+    @if (!busy() && !error() && !peak()) { <p role="status">No {{ field() === 'created' ? 'creations' : 'updates' }} in this date range.</p> }
+    <div class="chart" [attr.aria-label]="busy() || error() ? 'Partial daily counts by page type' : 'Daily totals by page type'">
+      <div class="axis" aria-hidden="true"><span>{{ peak() }}</span><span>0</span></div>
+      <div class="plot" tabindex="0" role="region" aria-label="Daily bars; scroll to see more dates">
+        <div class="bars" [style.--days]="rows.length">
+          @for (day of rows; track day.date; let i = $index) {
+            <div class="day">
+              <button type="button" class="bar" [attr.aria-label]="dayLabel(day)" [title]="dayLabel(day)"
+                [attr.aria-pressed]="selected() === i" (click)="selected.set(i)">
+                @for (part of day.counts; track part.type) {
+                  <span aria-hidden="true" [style.background]="typeColor()(part.type)" [style.height.%]="100 * part.count / peak()"></span>
+                }
+              </button>
+              <span class="tick" aria-hidden="true">{{ day.date.slice(5) }}</span>
+            </div>
+          }
+        </div>
+      </div>
+    </div>
+    @if (types().length) {
+      <ul class="legend" aria-label="Page types">
+        @for (type of types(); track type) { <li><i aria-hidden="true" [style.background]="typeColor()(type)"></i>{{ type }}</li> }
+      </ul>
+    }
+    @if (selectedDay(); as day) { <p class="day-detail" role="status">{{ dayLabel(day) }}</p> }
+  }
+</section>

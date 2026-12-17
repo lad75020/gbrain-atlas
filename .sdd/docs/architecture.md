@@ -25,11 +25,10 @@ The canvas uses a lazy pool of up to four local GBrain MCP stdio workers. The se
 
 | View | Placement and degree | Trade-off |
 | --- | --- | --- |
-| Hub Overview | Five fixed bands (20+, 5-19, 2-4, 1, 0 distinct neighbors), capped at 6, 12, 18, 24 and 8 visible nodes respectively. Within each band, sort by descending degree then slug. A selected node can replace the last sampled node. | Stable, compact overview; hidden nodes are not missing from GBrain. |
 | Exact Rings | Counts eligible incident link rows. D3 link, radial, repulsion and collision forces settle in 160 ticks. The resulting order is distributed on exact-degree rings, and isolated pages are packed into outer rings. The layout expands the SVG view box to retain separation. | Represents the loaded page set but can be denser and more expensive than the overview. |
 | Galaxy | Seeds placement by `sourceId` and `slug`, uses logarithmic distinct-neighbor heat for size and radius, then projects yaw, tilt and zoom into a 2D canvas. Edges with ambiguous slug-only endpoints are not assigned to a source. | Visual orientation rather than an authoritative cross-source edge view. |
 
-See [Hub Overview](../../src/app/hub-layout.ts), [Exact Rings](../../src/app/graph-layout.ts) and [Galaxy projection](../../src/app/galaxy-layout.ts).
+See [Exact Rings](../../src/app/graph-layout.ts) and [Galaxy projection](../../src/app/galaxy-layout.ts). [Activity](../../server/activity.mjs) aggregates page metadata into UTC day and type buckets without reading graph links.
 
 ### Inspector and search
 

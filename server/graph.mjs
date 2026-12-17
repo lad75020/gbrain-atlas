@@ -40,7 +40,7 @@ async function creationTime(call, page, signal, cache) {
   return created;
 }
 
-export async function loadAllPages(call, type, { preview = false, signal, range = {}, onBatch } = {}) {
+export async function loadAllPages(call, type, { preview = false, signal, range = {}, onBatch, onMatch, onWindow, collect = true } = {}) {
   const pages = [];
   const seen = onBatch && new Set();
   const { from, until, field } = range;
@@ -60,18 +60,30 @@ export async function loadAllPages(call, type, { preview = false, signal, range 
     }, { signal });
     signal?.throwIfAborted();
     if (!Array.isArray(batch)) throw new Error('GBrain did not return a page listing');
-    const creationTimes = byCreation ? await mapLimited(batch, graphConcurrency, page => creationTime(call, page, signal, cache)) : [];
-    const matching = bounded
-      ? batch.filter((page, index) => matches(byCreation ? creationTimes[index] : Date.parse(page.updated_at)))
-      : batch;
-    const distinct = seen ? matching.filter(page => {
-      const key = JSON.stringify([page.source_id, page.slug]);
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    }) : matching;
-    pages.push(...distinct);
-    if (distinct.length) onBatch?.(distinct);
+    // Activity can publish each group of timestamp lookups without waiting for the whole page window.
+    const windowSize = byCreation && onWindow ? graphConcurrency : batchSize;
+    for (let start = 0; start < Math.max(1, batch.length); start += windowSize) {
+      const rows = batch.slice(start, start + windowSize);
+      const creationTimes = byCreation ? await mapLimited(rows, graphConcurrency, page => creationTime(call, page, signal, cache)) : [];
+      signal?.throwIfAborted();
+      const matching = bounded
+        ? rows.filter((page, index) => {
+          const time = byCreation ? creationTimes[index] : Date.parse(page.updated_at);
+          if (!matches(time)) return false;
+          onMatch?.(page, time);
+          return true;
+        })
+        : rows;
+      const distinct = seen ? matching.filter(page => {
+        const key = JSON.stringify([page.source_id, page.slug]);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      }) : matching;
+      if (collect) pages.push(...distinct);
+      if (distinct.length) onBatch?.(distinct);
+      onWindow?.();
+    }
     if (preview && byCreation && pages.length) return pages;
     if (preview && pages.length >= batchSize) return pages.slice(0, batchSize);
     if (batch.length < batchSize) return pages;

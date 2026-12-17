@@ -13,7 +13,7 @@ import { PageRecovery } from './page-recovery';
 import { arrangeGraph } from './graph-layout';
 import { GraphPan } from './graph-pan';
 import { Galaxy } from './galaxy';
-import { arrangeHubOverview } from './hub-layout';
+import { Activity } from './activity';
 import { historyTarget, recordPage, replayPage, type InspectorHistory } from './inspector-history';
 import { inspectorTitle } from './inspector-title';
 import { createNodeColors } from './node-colors';
@@ -21,7 +21,7 @@ import type { ConnectionNode, DateField, Detail, DiscoveryScan, Graph, Link, Lit
 
 type ThemePreference = 'system' | 'dark' | 'light';
 const ATLAS_TABS = [
-  { id: 'hubs', label: 'Hub Overview' },
+  { id: 'activity', label: 'Activity' },
   { id: 'exact', label: 'Exact Rings' },
   { id: 'galaxy', label: 'Galaxy' },
   { id: 'ranked', label: 'Server-ranked hubs' },
@@ -56,7 +56,7 @@ function savedTheme(): ThemePreference {
 
 @Component({
   selector: 'app-root',
-  imports: [DatePipe, NgTemplateOutlet, FormsModule, OperationsHealth, JobManager, Settings, PageRecovery, GraphPan, Galaxy, Authoring, PageStructure, LiquidHighlight],
+  imports: [DatePipe, NgTemplateOutlet, FormsModule, OperationsHealth, JobManager, Settings, PageRecovery, GraphPan, Galaxy, Authoring, PageStructure, LiquidHighlight, Activity],
   templateUrl: './app.html',
   styleUrl: './app.css',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -76,8 +76,8 @@ export class App implements OnInit {
   private connectionRequest?: Subscription;
 
   readonly tabs = ATLAS_TABS;
-  readonly activeTab = signal<AtlasTab>('hubs');
-  readonly focusedTab = signal<AtlasTab>('hubs');
+  readonly activeTab = signal<AtlasTab>('exact');
+  readonly focusedTab = signal<AtlasTab>('exact');
   private readonly recovery = viewChild.required(PageRecovery);
   private readonly inspector = viewChild.required<ElementRef<HTMLElement>>('inspector');
   private readonly injector = inject(Injector);
@@ -95,6 +95,7 @@ export class App implements OnInit {
   private discoverySubscription?: Subscription;
   private readonly nodeColors = createNodeColors();
   readonly typeColor = (type: string): string => this.nodeColors.get(type);
+  readonly registerActivityTypes = (types: string[]) => this.nodeColors.register(types);
   private readonly systemDark = window.matchMedia('(prefers-color-scheme: dark)');
   readonly theme = signal<ThemePreference>(savedTheme());
   readonly lightAccent = signal<LightAccent>(savedAccent());
@@ -153,7 +154,7 @@ export class App implements OnInit {
   readonly searchLoading = signal(false);
   readonly type = signal('All pages');
   readonly scale = signal(1);
-  readonly graphView = signal<'hubs' | 'exact'>('hubs');
+  readonly graphView = signal<'galaxy' | 'exact'>('exact');
   readonly mostLinksOutside = signal(false);
   readonly availableTypes = signal<string[]>([]);
   private searchRequest?: Subscription;
@@ -178,15 +179,7 @@ export class App implements OnInit {
     const visible = new Set(pages.map(p => p.slug));
     return { pages, links: links.filter(l => visible.has(l.from) && visible.has(l.to)) };
   });
-  readonly overview = computed(() => {
-    if (this.graphView() !== 'hubs') return null;
-    const { pages, links } = this.shown();
-    const knownLinks = this.graph().links;
-    return arrangeHubOverview(pages, knownLinks.length ? knownLinks : links, links, this.selected());
-  });
   readonly layout = computed(() => {
-    const overview = this.overview();
-    if (overview) return overview;
     const { pages, links } = this.shown();
     const knownLinks = this.graph().links;
     return arrangeGraph(pages, knownLinks.length ? knownLinks : links, links, this.mostLinksOutside());
@@ -639,7 +632,7 @@ export class App implements OnInit {
     if (type === this.type()) return;
     this.type.set(type);
     if (this.activeTab() === 'ranked') this.loadRanked();
-    else if (this.activeTab() === 'hubs' || this.activeTab() === 'exact' || this.activeTab() === 'galaxy') this.clearSelection();
+    else if (this.activeTab() === 'exact' || this.activeTab() === 'galaxy') this.clearSelection();
     this.load();
   }
   toggleLinkedPages() { this.linksOnly.update(value => !value); }
@@ -650,10 +643,9 @@ export class App implements OnInit {
     if (this.activeTab() === 'discovery') this.discoverySubscription?.unsubscribe();
     if (this.activeTab() === 'search' && this.searchMode() === 'literal') this.cancelSearch();
     this.activeTab.set(tab);
-    if (tab === 'hubs' || tab === 'exact' || tab === 'galaxy') {
-      const scope = tab === 'galaxy' ? 'hubs' : tab;
-      if (this.graphView() !== scope) {
-        this.graphView.set(scope);
+    if (tab === 'exact' || tab === 'galaxy') {
+      if (this.graphView() !== tab) {
+        this.graphView.set(tab);
         this.scale.set(1);
         this.load();
       }

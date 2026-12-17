@@ -1,6 +1,6 @@
 import { DatePipe, KeyValuePipe } from '@angular/common';
 import { AtlasError } from './atlas-socket';
-import { ChangeDetectionStrategy, Component, computed, DestroyRef, ElementRef, inject, input, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, DestroyRef, ElementRef, inject, input, signal, TemplateRef, viewChild } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { BrainApi } from './brain-api';
 import type { MalformedReport } from './models';
@@ -94,6 +94,7 @@ const repairBlockedMessage = {
   },
 })
 export class OperationsHealth {
+  readonly actions = viewChild.required<TemplateRef<unknown>>('actions');
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly api = inject(BrainApi);
   private readonly destroyRef = inject(DestroyRef);

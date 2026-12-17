@@ -7,6 +7,10 @@ import type { ConnectionNode, DiscoveryCandidate, DiscoveryScan, LiteralCoverage
 import type { AtomDrainStatus, AutoAtomDrainStatus, OperationsHealthReport, StalePageRepairStatus } from './operations-health';
 
 export type AtlasTransport = 'http' | 'stdio';
+export interface ActivityDay {
+  date: string;
+  counts: { type: string; count: number }[];
+}
 export interface MainModelSettings {
   current: string | null;
   readable: boolean;
@@ -63,6 +67,21 @@ export class BrainApi {
   }
   repairStalePages() {
     return this.socket.call('operations.repair.start', undefined, {}, 12_000);
+  }
+  pageActivity(range: UpdateRange) {
+    return new Observable<ActivityDay[]>(subscriber => {
+      let done = false;
+      const failed = () => subscriber.error(new Error('Activity stream ended unexpectedly'));
+      return this.socket.stream('pages.activity.stream', graphParams('All pages', range)).subscribe({
+        next: ({ event, data }) => {
+          if (event === 'days' && !done) subscriber.next(data.days);
+          else if (event === 'done' && !done) done = true;
+          else if (event) failed();
+        },
+        error: error => subscriber.error(error),
+        complete: () => done ? subscriber.complete() : failed(),
+      });
+    });
   }
   graphStream(type: string, range: UpdateRange) {
     return new Observable<GraphStreamEvent>(subscriber => {

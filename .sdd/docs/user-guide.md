@@ -21,7 +21,7 @@ Additional fixture modes use the same script and printed URL.
 | --- | --- |
 | `--serve-fixture` | Turn Automatic extraction on. While the fake job runs for about 14 seconds, reload or open another tab to see shared state. Turn the switch off and watch the current job finish. After the queue clears, select Repair pages. Reload during the roughly five-second fake repair. The fixture starts with three stale pages and reports zero after repair. Restart the fixture to reset it. |
 | `--serve-connections-fixture` | Select a fixture project from Server-ranked hubs. Try discovery in review mode and approve the fixture candidate. Open the project to see its connections load automatically. |
-| `--serve-ring-fixture` | Compare overview bands and Exact Rings with the larger fixture inventory. |
+| `--serve-ring-fixture` | Explore Exact Rings with the larger fixture inventory. |
 | `--serve-malformed-fixture` | Open Review malformed items from the sidebar. Compare the exact fixture page with the unresolved item. |
 
 The browser fixture launcher and integration tests live in [atlas-http.test.mjs](../../server/atlas-http.test.mjs). See [deployment](deployment-guide.md) for live startup.
@@ -30,7 +30,7 @@ The browser fixture launcher and integration tests live in [atlas-http.test.mjs]
 
 | Tab | How to use it |
 | --- | --- |
-| **Hub Overview** | Explore fixed link-count bands with a limited number of pages per band. Hover a ring for its range and hidden count, or hover a dot for its distinct neighbor count. |
+| **Activity** | Choose Creations or Updates and apply an inclusive UTC date range of up to 366 days. Each bar stacks all page types by their graph colors. Select a day for exact counts. Updates count currently visible pages by their most recent update, not every edit. |
 | **Exact Rings** | See every matching page by exact degree. Drag to pan and use the zoom buttons. Filter on update or creation dates using inclusive UTC bounds. Either date can be blank. An invalid range keeps the last valid view. |
 | **Galaxy** | Drag or use arrow keys to orbit the 3D sphere projection. Use the zoom buttons and select a sphere or choose a page from the inspector dropdown. Sphere size and heat reflect visible relationships. |
 | **Server-ranked hubs** | Choose a page type and inspect live rankings by incoming and outgoing relationships. Distinct neighbors are reported separately and mentions are excluded. Check the coverage notice before interpreting the ranks. |
@@ -38,7 +38,7 @@ The browser fixture launcher and integration tests live in [atlas-http.test.mjs]
 | **Search** | Use Basic for indexed words, Semantic for related meaning and Literal match for phrases or identifiers. Select a result to inspect it while keeping the result list. |
 | **Trash** | Review soft-deleted pages, newest deletion first. Select a page title to open its content in the read-only inspector. Use the previous and next arrows to browse pages sized to the viewport. **Restore** is separate and available as soon as an eligible entry appears. If Atlas reaches a scan limit, use **Continue scanning** to check the rest. |
 
-Use the sidebar for page-type filtering on graph/ranked views. Exact Rings dates apply only to that view. In ring views, **Linked pages** hides unconnected pages after loading, **Show overview links** or **Show all links** draws edges, **Focus neighborhood** narrows the graph to the selected node and connected neighbors, and **Reset view** resets the view. Refresh reloads the graph. Use Tab and Enter to inspect SVG nodes. Page batches arrive before links finish, so counts can change. Open **Settings → Appearance** to change the theme or, when using a light theme, choose a light accent. Appearance choices apply immediately and are saved in this browser. See [workspace template](../../src/app/app.html) and [graph controls](../../src/app/app.ts).
+Use the sidebar for page-type filtering on graph/ranked views. Exact Rings dates apply only to that view. In Exact Rings, **Linked pages** hides unconnected pages after loading, **Show all links** draws edges, **Focus neighborhood** narrows the graph to the selected node and connected neighbors, and **Reset view** resets the view. Refresh reloads the graph. Use Tab and Enter to inspect SVG nodes. Page batches arrive before links finish, so counts can change. Open **Settings → Appearance** to change the theme or, when using a light theme, choose a light accent. Appearance choices apply immediately and are saved in this browser. See [workspace template](../../src/app/app.html) and [graph controls](../../src/app/app.ts).
 
 ## Inspect, traverse and recover
 

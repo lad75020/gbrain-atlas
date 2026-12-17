@@ -2,7 +2,8 @@
   <aside class="sidebar" aria-label="Knowledge navigation">
     <div class="brand"><span class="brand-mark">✳</span><span>gbrain<span class="brand-light"> / atlas</span></span></div>
     <div class="page-actions">
-      <button type="button" class="outline history-button" aria-label="Write to GBrain" aria-haspopup="dialog" title="Write to GBrain" (click)="authoring.open()">
+      <ng-container [ngTemplateOutlet]="health.actions()" />
+      <button type="button" class="outline atlas-icon-button" aria-label="Write to GBrain" aria-haspopup="dialog" title="Write to GBrain" (click)="authoring.open()">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m4 16-.5 4.5L8 20 20 8l-4-4L4 16Zm10-10 4 4" /></svg>
       </button>
     </div>
@@ -29,7 +30,7 @@
       } @else { <p role="status">Loading extraction report…</p> }
       <button class="outline" type="button" autofocus (click)="malformedDialog.close()">Close</button>
     </dialog>
-    @if (activeTab() === 'hubs' || activeTab() === 'exact' || activeTab() === 'galaxy' || activeTab() === 'ranked') {
+    @if (activeTab() === 'exact' || activeTab() === 'galaxy' || activeTab() === 'ranked') {
       <div class="sidebar-separator"></div>
       <div class="workspace-label">EXPLORE BY TYPE</div>
       <nav aria-label="Page types">
@@ -68,14 +69,13 @@
           [hidden]="activeTab() !== tab.id" tabindex="0">
           @if (activeTab() === tab.id) {
             @switch (tab.id) {
-              @case ('hubs') { <ng-container [ngTemplateOutlet]="graphPanel" /> }
+              @case ('activity') { <atlas-activity [typeColor]="typeColor" [registerTypes]="registerActivityTypes" /> }
               @case ('exact') { <ng-container [ngTemplateOutlet]="graphPanel" /> }
               @case ('galaxy') { <ng-container [ngTemplateOutlet]="graphPanel" /> }
               @case ('ranked') {
                 <div class="atlas-panel ranked-panel">
                   @if (rankedError()) { <p role="alert">{{ rankedError() }}</p> }
                   @else if (ranked(); as result) {
-                    <p>Most-linked {{ rankedScope() === 'project' ? 'projects' : rankedScope() + ' pages' }} in GBrain, ranked by incoming + outgoing relationships. Neighbors are distinct pages. Mentions are excluded. Select a row to inspect it.</p>
                     @if (result.coverage.state === 'behind') { <p role="status">Link extraction is behind; rankings may change as links are indexed.</p> }
                     <div class="connections ranked-list">
                       @for (hub of result.entities; track $index) {
@@ -85,7 +85,9 @@
                         </button>
                       } @empty { <p>No ranked hubs.</p> }
                     </div>
-                  } @else { <p role="status">Loading server-ranked hubs…</p> }
+                  } @else {
+                    <p role="status"><span class="spinner" aria-hidden="true"></span><span class="visually-hidden">Loading server-ranked hubs…</span></p>
+                  }
                 </div>
               }
               @case ('discovery') {
@@ -146,13 +148,14 @@
               }
               @case ('search') {
                 <form class="search-form" (submit)="$event.preventDefault(); search()" role="search">
-                  <div class="search-mode">
-                    <label for="search-mode">Search mode</label>
-                    <select class="outline" id="search-mode" name="mode" [ngModel]="searchMode()" (ngModelChange)="chooseSearchMode($event)" aria-describedby="search-help">
+                  <div class="search">
+                    <select class="outline" id="search-mode" name="mode" aria-label="Search type" [ngModel]="searchMode()" (ngModelChange)="chooseSearchMode($event)" aria-describedby="search-help">
                       <option value="basic">Basic</option>
                       <option value="semantic">Semantic</option>
                       <option value="literal">Literal match</option>
                     </select>
+                    <input aria-label="Search memory" aria-describedby="search-help" placeholder="Search your memory…" [ngModel]="query()" (ngModelChange)="query.set($event)" name="query" />
+                    <button class="outline" type="submit">Search</button>
                   </div>
                   <p class="search-help" id="search-help">
                     @switch (searchMode()) {
@@ -161,13 +164,9 @@
                       @case ('literal') { Scan for a phrase or identifier. Capitalization and spacing can vary, and punctuation matches as typed. }
                     }
                   </p>
-                  <div class="search">
-                    <input aria-label="Search memory" aria-describedby="search-help" placeholder="Search your memory…" [ngModel]="query()" (ngModelChange)="query.set($event)" name="query" />
-                    <button class="outline" type="submit">Search</button>
-                    @if (searchLoading() && searchMode() === 'literal') {
-                      <button class="outline" type="button" (click)="cancelSearch()">Stop scan</button>
-                    }
-                  </div>
+                  @if (searchLoading() && searchMode() === 'literal') {
+                    <button class="outline" type="button" (click)="cancelSearch()">Stop scan</button>
+                  }
                 </form>
                 @if (searchMode() === 'literal' && literalCoverage(); as coverage) {
                   <div class="search-coverage" role="status">
@@ -258,7 +257,7 @@
         @else if (!error()) { <p>No pages in this view. Try another page type.</p> }
       } @else {
       <div class="canvas-wrap">
-        <div class="canvas-top"><div class="canvas-label"><span class="pulse"></span> LIVE GRAPH <span class="canvas-meta">· {{ layout().nodes.length }} NODES · {{ layout().edges.length }} LINKS</span></div><div class="canvas-actions"><button (click)="toggleLinkedPages()" [attr.aria-pressed]="linksOnly()" [class.active]="linksOnly()">Linked pages</button><button (click)="toggleAllLinks()" [attr.aria-pressed]="showAllLinks()" [class.active]="showAllLinks()">{{ overview() ? 'Show overview links' : 'Show all links' }}</button><button (click)="reset()">Reset view</button>@if (selected()) { <button (click)="focus()">Focus neighborhood</button> }</div></div>
+        <div class="canvas-top"><div class="canvas-label"><span class="pulse"></span> LIVE GRAPH <span class="canvas-meta">· {{ layout().nodes.length }} NODES · {{ layout().edges.length }} LINKS</span></div><div class="canvas-actions"><button (click)="toggleLinkedPages()" [attr.aria-pressed]="linksOnly()" [class.active]="linksOnly()">Linked pages</button><button (click)="toggleAllLinks()" [attr.aria-pressed]="showAllLinks()" [class.active]="showAllLinks()">Show all links</button><button (click)="reset()">Reset view</button>@if (selected()) { <button (click)="focus()">Focus neighborhood</button> }</div></div>
         @if (loading()) { <div class="canvas-state" role="status"><span class="spinner" aria-hidden="true"></span> Loading pages…</div> }
         @else if (!shown().pages.length) { <div class="canvas-state">No pages in this view. {{ graphView() === 'exact' ? 'Try another date range or page type.' : 'Try another page type.' }}</div> }
         @else {
@@ -271,13 +270,6 @@
             <rect [attr.x]="(1000 - layout().width) / 2" [attr.y]="(680 - layout().height) / 2" [attr.width]="layout().width" [attr.height]="layout().height" fill="url(#dots)" />
             <g [attr.transform]="graphPan.transform()">
             <g [attr.transform]="layout().width > 1000 ? null : 'translate(' + (500 - 500 * scale()) + ' ' + (340 - 340 * scale()) + ') scale(' + scale() + ')'">
-              @for (guide of overview()?.guides ?? []; track guide.label) {
-                <g>
-                  <title>{{ guide.label }}{{ guide.hidden ? ' · ' + guide.hidden + ' more pages' : '' }}</title>
-                  <circle class="hub-band" cx="500" cy="340" [attr.r]="guide.radius" />
-                  <circle class="hub-band-target" cx="500" cy="340" [attr.r]="guide.radius" />
-                </g>
-              }
               @for (edge of layout().edges; track $index) {
                 <line class="edge" [class.edge-active]="edge.from.id === selected() || edge.to.id === selected()" [attr.x1]="edge.from.x" [attr.y1]="edge.from.y" [attr.x2]="edge.to.x" [attr.y2]="edge.to.y" marker-end="url(#edge-arrow)"><title>{{ edge.from.page.title }} → {{ edge.to.page.title }} · {{ edge.type }}</title></line>
 
@@ -296,9 +288,6 @@
           </div>
         }
         <div class="graph-controls"><button aria-label="Zoom in" (click)="zoom(1)">+</button><button aria-label="Zoom out" (click)="zoom(-1)">−</button><button aria-label="Reset zoom" (click)="scale.set(1)">⌗</button></div>
-        @if (overview()) {
-          <p class="hub-note">Hover a ring for its range or a dot for its count. Exact rings shows every page.</p>
-        }
         <div class="canvas-foot"><div class="legend" aria-label="Node types">
           @for (type of legendTypes(); track type) {
             <span><i [style.background]="typeColor(type)" aria-hidden="true"></i>{{ type }}</span>
@@ -368,10 +357,10 @@
           @if (item.page.timeline) { <div class="section-heading">TIMELINE</div><div class="memory-text trash-timeline" tabindex="0" role="region" aria-label="Timeline details">{{ item.page.timeline }}</div> }
         } @else {
         <div class="section-heading">CONNECTIONS</div>
-        <div class="traversal-controls">
+        <div class="traversal-controls" [class.project-scope]="item.page.type === 'project'" [class.descendants-scope]="connectionMode() === 'descendants'">
           @if (item.page.type === 'project') {
             <label>Scope <select [ngModel]="connectionMode()" (ngModelChange)="connectionMode.set($event); reloadConnections()">
-              <option value="connected">Connected pages</option><option value="descendants">Project descendants</option>
+              <option value="connected">Connected</option><option value="descendants">Descendants</option>
             </select></label>
           }
           @if (connectionMode() !== 'descendants') {
@@ -384,7 +373,7 @@
             <option value="any">Any type</option><option value="untyped">Untyped</option><option value="exact">Exact type</option>
           </select></label>
           @if (connectionFilter() === 'exact') {
-            <label>Exact type <input [value]="connectionType()" (change)="connectionType.set($any($event.target).value); reloadConnections()" (keydown.enter)="$any($event.target).blur()"></label>
+            <label class="exact-link-type">Exact type <input [value]="connectionType()" (change)="connectionType.set($any($event.target).value); reloadConnections()" (keydown.enter)="$any($event.target).blur()"></label>
             @if (!connectionType().trim()) { <p>Enter a link type to see matching connections.</p> }
           }
           <p>

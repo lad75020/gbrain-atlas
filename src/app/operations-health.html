@@ -1,3 +1,25 @@
+<ng-template #actions>
+  <span class="action-tip" [title]="'Automatic extraction · ' + (autoDrain() ? (autoDrain()?.enabled ? 'On' : 'Off') : 'Unavailable')">
+    <button class="atlas-icon-button operation-action atom-toggle" type="button" role="switch" aria-label="Automatic extraction"
+      [attr.aria-checked]="autoDrain()?.enabled ?? false" [disabled]="autoDrainDisabled()"
+      aria-describedby="atom-auto-status" (click)="toggleAutoDrain()">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5m-4.1-4a8 8 0 0 1 13.2-2L20 9M4 15l1.9 3A8 8 0 0 0 19 16" /></svg>
+    </button>
+  </span>
+  @if (hasRepairWarnings()) {
+    <span class="action-tip" title="Repair pages">
+      <button class="atlas-icon-button operation-action" type="button" aria-label="Repair pages" [disabled]="repairDisabled()"
+        aria-describedby="stale-repair-status" (click)="runStalePageRepair()">
+        @if (repairBusy()) {
+          <span class="spinner" aria-hidden="true"></span>
+        } @else {
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a4 4 0 0 0-5.2 5.2l-5.7 5.7a2 2 0 0 0 2.8 2.8l5.7-5.7a4 4 0 0 0 5.2-5.2l-2.6 2.6-2.8-2.8z" /></svg>
+        }
+      </button>
+    </span>
+  }
+</ng-template>
+
 <section aria-labelledby="operations-health-title">
   <h2 id="operations-health-title">GBrain health</h2>
   <ul class="indicators">
@@ -35,40 +57,28 @@
       </li>
     }
   </ul>
-  <button class="operation-action atom-toggle" type="button" role="switch" aria-label="Automatic extraction"
-    [attr.aria-checked]="autoDrain()?.enabled ?? false" [disabled]="autoDrainDisabled()"
-    aria-describedby="atom-auto-status" (click)="toggleAutoDrain()">
-    Automatic extraction · {{ autoDrain() ? (autoDrain()?.enabled ? 'On' : 'Off') : 'Unavailable' }}
-  </button>
-  <p class="operation-status" id="atom-auto-status" role="status" aria-atomic="true">
-    @if (autoDrain()?.reason; as reason) { {{ reason }} }
-    {{ autoDrainError() }}
-  </p>
-  <p class="operation-status" id="atom-backlog-status">
-    @if (atomBacklog(); as status) {
-      @if (autoDrain()?.enabled && autoDrain()?.atomBacklog != null) { Atom backlog for this run · {{ autoDrain()?.atomBacklog }} }
-      @else if (status.backlog !== null) { Atom backlog · {{ status.backlog }} }
-      @else { Atom backlog unavailable }
-    } @else { Checking atom backlog… }
-    @if (autoDrain()?.linkBacklog != null) {
-      <br />{{ autoDrain()?.enabled ? 'Link and timeline passes remaining' : 'Link and timeline passes at last check' }} · {{ autoDrain()?.linkBacklog }}
-    }
-  </p>
-  <p class="operation-status drain-status" id="atom-drain-status" role="status" aria-atomic="true"
-    [attr.data-state]="drainJob()?.state">
-    @if (drainJob()?.state === 'running' || autoDrain()?.operation === 'links') {
-      <span class="spinner atom-spinner" aria-hidden="true"></span>
-    }
-    {{ drainMessage() }}
-  </p>
-  @if (hasRepairWarnings()) {
-    <button class="operation-action" type="button" [disabled]="repairDisabled()"
-      aria-describedby="stale-repair-status" (click)="runStalePageRepair()">
-      @if (repairBusy()) {
-        <span class="spinner" aria-hidden="true"></span>
+  <div class="extraction-status" role="region" aria-label="Extraction status" tabindex="0">
+    <p class="operation-status" id="atom-auto-status" role="status" aria-atomic="true">
+      @if (autoDrain()?.reason; as reason) { {{ reason }} }
+      {{ autoDrainError() }}
+    </p>
+    <p class="operation-status" id="atom-backlog-status">
+      @if (atomBacklog(); as status) {
+        @if (autoDrain()?.enabled && autoDrain()?.atomBacklog != null) { Atom backlog for this run · {{ autoDrain()?.atomBacklog }} }
+        @else if (status.backlog !== null) { Atom backlog · {{ status.backlog }} }
+        @else { Atom backlog unavailable }
+      } @else { Checking atom backlog… }
+      @if (autoDrain()?.linkBacklog != null) {
+        <br />{{ autoDrain()?.enabled ? 'Link and timeline passes remaining' : 'Link and timeline passes at last check' }} · {{ autoDrain()?.linkBacklog }}
       }
-      Repair pages
-    </button>
-  }
+    </p>
+    <p class="operation-status drain-status" id="atom-drain-status" role="status" aria-atomic="true"
+      [attr.data-state]="drainJob()?.state">
+      @if (drainJob()?.state === 'running' || autoDrain()?.operation === 'links') {
+        <span class="spinner atom-spinner" aria-hidden="true"></span>
+      }
+      {{ drainMessage() }}
+    </p>
+  </div>
   <p class="operation-status" id="stale-repair-status" role="status" aria-atomic="true">{{ repairMessage() }}</p>
 </section>

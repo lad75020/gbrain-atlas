@@ -439,6 +439,16 @@ if (process.argv.includes('--serve-jobs-fixture')) {
   const fixture = await startFixture(deletionFixture());
   console.log(fixture.base);
   process.once('SIGTERM', () => fixture.stop());
+} else if (process.argv.includes('--serve-activity-fixture')) {
+  const rows = Array.from({ length: 102 }, (_, i) => ({ ...sample, slug: `fixture/activity-${i}`, type: i < 100 ? 'note' : 'project' }));
+  const fixture = await startFixture({ operations: {
+    gbrain_list_pages: async ({ offset = 0, limit = 100 }) => {
+      if (offset > 0) await new Promise(resolve => setTimeout(resolve, 1800));
+      return rows.slice(offset, offset + limit);
+    },
+  } });
+  console.log(fixture.base);
+  process.once('SIGTERM', () => fixture.stop());
 } else if (process.argv.some(arg => ['--serve-fixture', '--serve-ring-fixture', '--serve-malformed-fixture', '--serve-connections-fixture'].includes(arg))) {
   const connectionsFixture = process.argv.includes('--serve-connections-fixture');
   const ringFixture = process.argv.includes('--serve-ring-fixture');
@@ -819,6 +829,39 @@ if (process.argv.includes('--serve-jobs-fixture')) {
     const done = await client.next(frame => frame.id === 'connections' && frame.event === 'done');
     const exact = await fetch(fixture.base + '/api/page/connections?slug=' + sample.slug + '&sourceId=brain').then(response => response.json());
     assert.equal(done.data.count, exact.nodes.length);
+  });
+
+  test('Activity streams counts before the next page finishes and reports interruption', { timeout: 15_000 }, async t => {
+    let release;
+    let rejectPage = false;
+    const first = Array.from({ length: 100 }, (_, i) => ({ ...sample, slug: `fixture/activity-${i}` }));
+    const fixture = await startFixture({ operations: {
+      gbrain_list_pages: async ({ offset }) => {
+        if (!offset) return first;
+        await new Promise(resolve => { release = resolve; });
+        return rejectPage ? { error: 'unavailable' } : [first[0], { ...sample, slug: 'fixture/new' }];
+      },
+    } });
+    t.after(fixture.stop);
+    const client = await connectSocket(t, fixture.base);
+    for (const fail of [false, true]) {
+      rejectPage = fail;
+      const id = `activity-${fail}`;
+      client.send({ type: 'call', id, op: 'pages.activity.stream', query: { start: '2026-03-01', end: '2026-03-02' } });
+      try {
+        const firstBatch = await client.next(frame => frame.id === id && frame.event === 'days');
+        assert.deepEqual(firstBatch.data.days, [{ date: '2026-03-01', counts: [{ type: 'note', count: 100 }] }]);
+        assert.equal(client.frames.some(frame => frame.id === id && frame.event === 'done'), false);
+        for (let i = 0; i < 50 && !release; i++) await new Promise(resolve => setTimeout(resolve, 10));
+        assert.ok(release);
+      } finally { release?.(); release = undefined; }
+      if (!fail) {
+        const next = await client.next(frame => frame.id === id && frame.event === 'days');
+        assert.equal(next.data.days[0].counts[0].count, 101);
+        await client.next(frame => frame.id === id && frame.event === 'done');
+      }
+      assert.equal((await client.next(frame => frame.id === id && frame.type === 'result')).status, fail ? 502 : 200);
+    }
   });
 
   test('WebSocket drain subscribers share upstream job updates', { timeout: 12_000 }, async t => {

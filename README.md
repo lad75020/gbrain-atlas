@@ -1,6 +1,6 @@
 # GBrain Atlas
 
-A loopback browser workspace for exploring and maintaining GBrain memory. Browse Hub Overview, Exact Rings and Galaxy, inspect source-qualified pages, rank hubs, review missing project links, search by words, meaning or literal phrase, and recover soft-deleted pages. Authoring, extraction review and maintenance depend on the configured transport and GBrain grants.
+A loopback browser workspace for exploring and maintaining GBrain memory. Chart daily page Activity, browse Exact Rings and Galaxy, inspect source-qualified pages, rank hubs, review missing project links, search by words, meaning or literal phrase, and recover soft-deleted pages. Authoring, extraction review and maintenance depend on the configured transport and GBrain grants.
 
 ## Start
 

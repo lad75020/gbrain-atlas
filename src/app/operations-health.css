@@ -57,18 +57,26 @@ button:focus-visible { outline: 2px solid var(--health-good); outline-offset: -2
 [data-state='healthy'] { --health-status: var(--health-good); }
 [data-state='danger'] { --health-status: var(--health-danger); }
 
-.operation-action {
+.action-tip { display: inline-flex; }
+.operation-action { min-inline-size: 44px; border: 1px solid var(--settings-border, #536b75); }
+.action-tip > .operation-action:disabled { pointer-events: none; }
+.action-tip:has(> .operation-action:disabled) { cursor: not-allowed; }
+.extraction-status {
+  box-sizing: content-box;
+  block-size: 9lh;
   margin-block-start: 7px;
-  justify-content: center;
-  border: 1px solid var(--health-border);
-  color: var(--health-strong);
+  padding: 5px 8px;
+  border: 1px solid color-mix(in srgb, var(--accent-ink, var(--health-good)) 32%, transparent);
+  border-radius: 8px;
+  font-size: 11px;
+  line-height: 1.4;
+  overflow: auto;
+  overflow-wrap: anywhere;
 }
-.operation-action:disabled { background: transparent; color: var(--health-text); cursor: default; opacity: .7; }
-.operation-action.atom-toggle { background: #000; color: #fff; }
-.atom-toggle[aria-checked='true'] { background: #087758; }
-.atom-toggle:focus-visible { outline-color: #fff; }
+.extraction-status:focus-visible { outline: 2px solid var(--accent-ink, var(--health-good)); outline-offset: 2px; }
 .operation-status { margin: 0; font-size: 11px; line-height: 1.4; }
-.operation-status:not(:empty) { padding: 5px 8px 0; }
+.operation-status:not(:empty) + .operation-status:not(:empty) { margin-block-start: .35em; }
+#stale-repair-status:not(:empty) { padding: 5px 8px 0; }
 .drain-status[data-state='completed'] { color: var(--health-good); }
 .drain-status[data-state='failed'], .drain-status[data-state='dead'] { color: var(--health-danger); }
 
@@ -113,5 +121,4 @@ button:focus-visible { outline: 2px solid var(--health-good); outline-offset: -2
   .indicators { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 6px; }
   .indicator { position: static; }
   button { min-height: 40px; }
-  .operation-action { min-height: 44px; }
 }
