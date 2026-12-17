@@ -17,16 +17,16 @@
 }
 
 .shell[data-theme='light'] {
-  --lg-control: linear-gradient(160deg, #fff, #e5eeec 90%);
-  --lg-active: linear-gradient(160deg, #e1f5ea, #b8ddcf 90%);
-  --lg-danger: linear-gradient(160deg, #fff3f0, #f7ded8 90%);
-  --lg-border: #b7ccc8;
-  --lg-shadow: inset 0 1px 0 #fff, inset 0 -1px 0 #234c461a, 0 2px 5px #284f4814;
-  --lg-glint: #fff9;
+  --lg-control: linear-gradient(160deg, #fff 10%, #eff7f5 45%, #ccdfdc 100%);
+  --lg-active: linear-gradient(160deg, #edfdf4, #a5d3c3 95%);
+  --lg-danger: linear-gradient(160deg, #fff8f6, #f3cec6 95%);
+  --lg-border: #8caeaa;
+  --lg-shadow: inset 0 1px 1px #fff, inset 0 -1px 2px #23555038, 0 2px 6px #254d462b;
+  --lg-glint: #fffffff2;
   --lg-modal-solid: #f4faf8;
-  --lg-modal: linear-gradient(140deg, #fffffff0, #e4f2eeeb 90%);
-  --lg-modal-border: #8aa8a6aa;
-  --lg-modal-shadow: 0 24px 48px -12px #24433d50, inset 0 1px 1px #fff, inset 0 -1px 2px #fff8;
+  --lg-modal: linear-gradient(140deg, #ffffffc7, #e9f8f2b8 52%, #d2eae4b3);
+  --lg-modal-border: #779e98;
+  --lg-modal-shadow: 0 24px 48px -12px #24433d66, inset 0 2px 2px #fff, inset 0 -2px 4px #40746a40;
 }
 
 @media (forced-colors: none) {
@@ -71,6 +71,10 @@
       /* Keep the blur declaration above for engines that reject SVG backdrops. */
       .shell[data-theme] dialog[open] { backdrop-filter: url(#liquid-refraction) blur(16px) saturate(145%); }
       .shell[data-theme] dialog::backdrop { background: #070e1570; }
+      /* Retain more of the backdrop so refraction reads against pale surfaces. */
+      .shell[data-theme='light'] :is(dialog, [role=tooltip]) { backdrop-filter: blur(9px) saturate(155%); }
+      .shell[data-theme='light'] dialog[open] { backdrop-filter: url(#liquid-refraction) blur(9px) saturate(155%); }
+      .shell[data-theme='light'] dialog::backdrop { background: #314c592e; }
     }
   }
 
