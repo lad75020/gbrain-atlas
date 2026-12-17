@@ -1,5 +1,6 @@
 import { Authoring } from './authoring';
 import { PageStructure } from './page-structure';
+import { LiquidHighlight } from './liquid-highlight.directive';
 import { afterNextRender, ChangeDetectionStrategy, Component, computed, DestroyRef, ElementRef, inject, Injector, OnInit, signal, viewChild } from '@angular/core';
 import { DatePipe, NgTemplateOutlet } from '@angular/common';
 import { FormsModule } from '@angular/forms';
@@ -43,7 +44,7 @@ function savedTheme(): ThemePreference {
 
 @Component({
   selector: 'app-root',
-  imports: [DatePipe, NgTemplateOutlet, FormsModule, OperationsHealth, JobManager, Settings, PageRecovery, GraphPan, Galaxy, Authoring, PageStructure],
+  imports: [DatePipe, NgTemplateOutlet, FormsModule, OperationsHealth, JobManager, Settings, PageRecovery, GraphPan, Galaxy, Authoring, PageStructure, LiquidHighlight],
   templateUrl: './app.html',
   styleUrl: './app.css',
   changeDetection: ChangeDetectionStrategy.OnPush,

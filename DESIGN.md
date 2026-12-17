@@ -1,5 +1,9 @@
 # Atlas sidebar health
 
+## Liquid Glass experiment
+
+Keep Atlas's Inter/system type, graphite and pale mint themes, and existing layout. Use opaque, edge-lit controls and cards (10–16px radius); reserve translucent glass (24px on dialogs) for overlays. Keep the existing meaning of green active states and red danger states. Pointer highlights should not move the layout or run on touch, and translucent surfaces need solid fallbacks for unsupported filters, reduced transparency, and forced colors. Keep graph nodes and native checkbox/radio affordances unchanged.
+
 Place GBrain health below the graph navigation and keep it visible when page-type navigation collapses on mobile. Reuse the sidebar spacing, typography, and light and dark palettes. Each button names a group and shows a glyph and a text status. Green indicates reported health, red indicates an observed problem, and neutral covers active, inactive, and unknown states. Within a group, danger takes precedence over unknown, active, healthy, and inactive.
 
 Each group reveals its checks on hover or focus and toggles them on tap, click, Enter, or Space. Escape dismisses the tooltip. Give buttons an accessible description and keep expanded details within the mobile layout. A health refresh must preserve focus and use its own polling and request deadline, independent of graph state.

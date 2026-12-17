@@ -1,0 +1,87 @@
+.liquid-filter { position: fixed; pointer-events: none; }
+
+.shell[data-theme] {
+  --lg-radius-sm: 10px;
+  --lg-radius-md: 16px;
+  --lg-radius-lg: 24px;
+  --lg-control: linear-gradient(160deg, #293d49, #1a2833 80%);
+  --lg-active: linear-gradient(160deg, #275a4f, #1a3e37 80%);
+  --lg-danger: linear-gradient(160deg, #473038, #32242d 80%);
+  --lg-border: #455c68;
+  --lg-shadow: inset 0 1px 0 #ffffff20, inset 0 -1px 0 #0005, 0 2px 5px #07101540;
+  --lg-glint: #e0fff326;
+  --lg-modal-solid: #182630;
+  --lg-modal: linear-gradient(140deg, #243947ec, #12212ce6 90%);
+  --lg-modal-border: #829eae88;
+  --lg-modal-shadow: 0 24px 48px -12px #0008, inset 0 1px 1px #fff3, inset 0 -1px 2px #ffffff18;
+}
+
+.shell[data-theme='light'] {
+  --lg-control: linear-gradient(160deg, #fff, #e5eeec 90%);
+  --lg-active: linear-gradient(160deg, #e1f5ea, #b8ddcf 90%);
+  --lg-danger: linear-gradient(160deg, #fff3f0, #f7ded8 90%);
+  --lg-border: #b7ccc8;
+  --lg-shadow: inset 0 1px 0 #fff, inset 0 -1px 0 #234c461a, 0 2px 5px #284f4814;
+  --lg-glint: #fff9;
+  --lg-modal-solid: #f4faf8;
+  --lg-modal: linear-gradient(140deg, #fffffff0, #e4f2eeeb 90%);
+  --lg-modal-border: #8aa8a6aa;
+  --lg-modal-shadow: 0 24px 48px -12px #24433d50, inset 0 1px 1px #fff, inset 0 -1px 2px #fff8;
+}
+
+@media (forced-colors: none) {
+  /* Override component skins, not their layout, typography, or native affordances. */
+  .shell[data-theme] :is(button, select, textarea, summary, input:not([type=checkbox],[type=radio],[type=range],[type=color],[type=file],[type=hidden]), .tags .tag, .results) {
+    --lg-fill: var(--lg-control);
+    background-image: var(--lg-highlight, linear-gradient(transparent, transparent)), var(--lg-fill) !important;
+    border-radius: var(--lg-radius-sm) !important;
+    box-shadow: var(--lg-shadow) !important;
+  }
+
+  .shell[data-theme] .search input { box-shadow: none !important; }
+  .shell[data-theme] :is(.results, [role=tooltip]) { border-radius: var(--lg-radius-md) !important; }
+  .shell[data-theme] :is(input[type=checkbox], input[type=radio], input[type=range]) { accent-color: #16835d; }
+  .shell[data-theme] input::file-selector-button {
+    background: var(--lg-control);
+    color: inherit;
+    border-color: var(--lg-border);
+    border-radius: var(--lg-radius-sm);
+    box-shadow: var(--lg-shadow);
+  }
+
+  .shell[data-theme] :is(button, summary):is(.active, .chosen, [aria-selected=true], [aria-pressed=true], [aria-checked=true]) {
+    --lg-fill: var(--lg-active);
+  }
+  .shell[data-theme] button:is(.delete-page, .danger) { --lg-fill: var(--lg-danger); }
+  .shell[data-theme='light'] :is(.delete-page, .atom-toggle, .atlas-tabs button[aria-selected=true]) { color: #233f47; }
+
+  .shell[data-theme] :is(dialog, [role=tooltip]) {
+    background: var(--lg-modal-solid) !important;
+    border-color: var(--lg-modal-border) !important;
+    box-shadow: var(--lg-modal-shadow) !important;
+  }
+  .shell[data-theme] dialog { border-radius: var(--lg-radius-lg) !important; }
+
+  @media (prefers-reduced-transparency: no-preference) {
+    @supports (backdrop-filter: blur(1px)) {
+      .shell[data-theme] :is(dialog, [role=tooltip]) {
+        background: var(--lg-modal) !important;
+        backdrop-filter: blur(16px) saturate(145%);
+      }
+      /* Keep the blur declaration above for engines that reject SVG backdrops. */
+      .shell[data-theme] dialog[open] { backdrop-filter: url(#liquid-refraction) blur(16px) saturate(145%); }
+      .shell[data-theme] dialog::backdrop { background: #070e1570; }
+    }
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .shell[data-theme] :is(button, summary, input:is([type=button],[type=submit],[type=reset])):hover:not(:disabled,[aria-disabled=true]) {
+      --lg-highlight: radial-gradient(105px circle at var(--lg-x, 50%) var(--lg-y, 0%), var(--lg-glint), transparent 75%);
+    }
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .shell[data-theme] :is(button, summary):not(:disabled,[aria-disabled=true]) { transition: scale .18s ease; }
+    .shell[data-theme] :is(button, summary):active:not(:disabled,[aria-disabled=true]) { scale: .985; }
+  }
+}
