@@ -1,8 +1,17 @@
-import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, inject, input, output, signal } from '@angular/core';
 import { AtlasError } from './atlas-socket';
 import { Subscription } from 'rxjs';
 import { FormsModule } from '@angular/forms';
 import { BrainApi, type MainModelSettings } from './brain-api';
+
+export const LIGHT_ACCENTS = [
+  { id: 'green', label: 'Green' },
+  { id: 'blue', label: 'Blue' },
+  { id: 'yellow', label: 'Yellow' },
+  { id: 'red', label: 'Red' },
+  { id: 'violet', label: 'Violet' },
+] as const;
+export type LightAccent = typeof LIGHT_ACCENTS[number]['id'];
 
 @Component({
   selector: 'app-settings',
@@ -12,6 +21,12 @@ import { BrainApi, type MainModelSettings } from './brain-api';
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class Settings {
+  readonly theme = input.required<string>();
+  readonly showLightAccent = input.required<boolean>();
+  readonly lightAccent = input.required<LightAccent>();
+  readonly themeChange = output<string>();
+  readonly lightAccentChange = output<string>();
+  readonly lightAccents = LIGHT_ACCENTS;
   private readonly api = inject(BrainApi);
   private modelRequest?: Subscription;
   readonly modelSettings = signal<MainModelSettings | null>(null);

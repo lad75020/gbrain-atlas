@@ -7,6 +7,24 @@
     <button type="button" class="close" aria-label="Close settings" autofocus [disabled]="saving()" (click)="dialog.close()">×</button>
   </header>
 
+  <fieldset>
+    <legend>Appearance</legend>
+    <label for="atlas-theme">Theme</label>
+    <select id="atlas-theme" [ngModel]="theme()" (ngModelChange)="themeChange.emit($event)">
+      <option value="system">System</option>
+      <option value="dark">Dark</option>
+      <option value="light">Light</option>
+    </select>
+    @if (showLightAccent()) {
+      <label for="atlas-light-accent">Light accent color</label>
+      <select id="atlas-light-accent" [ngModel]="lightAccent()" (ngModelChange)="lightAccentChange.emit($event)">
+        @for (accent of lightAccents; track accent.id) {
+          <option [value]="accent.id">{{ accent.label }}</option>
+        }
+      </select>
+    }
+  </fieldset>
+
   <form (ngSubmit)="saveModel()">
     <fieldset [disabled]="!modelSettings()?.writable || !modelSettings()?.readable || saving()">
       <legend>GBrain main model</legend>

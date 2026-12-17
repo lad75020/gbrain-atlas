@@ -1,4 +1,4 @@
-<div class="shell" appLiquidHighlight [attr.data-theme]="effectiveTheme()">
+<div class="shell" appLiquidHighlight [attr.data-theme]="effectiveTheme()" [attr.data-light-accent]="effectiveTheme() === 'light' ? lightAccent() : null">
   <aside class="sidebar" aria-label="Knowledge navigation">
     <div class="brand"><span class="brand-mark">✳</span><span>gbrain<span class="brand-light"> / atlas</span></span></div>
     <div class="page-actions">
@@ -50,14 +50,8 @@
     <header class="topbar">
       <h1 class="visually-hidden">GBrain Atlas</h1>
       <div class="top-right">
-        <label class="theme-picker">Theme
-          <select [ngModel]="theme()" (ngModelChange)="chooseTheme($event)">
-            <option value="system">System</option>
-            <option value="dark">Dark</option>
-            <option value="light">Light</option>
-          </select>
-        </label>
-        <app-settings />
+        <app-settings [theme]="theme()" [showLightAccent]="effectiveTheme() === 'light'" [lightAccent]="lightAccent()"
+          (themeChange)="chooseTheme($event)" (lightAccentChange)="chooseLightAccent($event)" />
       </div>
     </header>
     <div class="workspace">

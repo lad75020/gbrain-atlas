@@ -8,7 +8,7 @@ import { Subscription } from 'rxjs';
 import { BrainApi } from './brain-api';
 import { OperationsHealth } from './operations-health';
 import { JobManager } from './job-manager';
-import { Settings } from './settings';
+import { LIGHT_ACCENTS, Settings, type LightAccent } from './settings';
 import { PageRecovery } from './page-recovery';
 import { arrangeGraph } from './graph-layout';
 import { GraphPan } from './graph-pan';
@@ -32,6 +32,18 @@ const ATLAS_TABS = [
 type AtlasTab = typeof ATLAS_TABS[number]['id'];
 
 const THEME_KEY = 'gbrain-atlas-theme';
+const ACCENT_KEY = 'gbrain-atlas-light-accent';
+
+function isLightAccent(value: unknown): value is LightAccent {
+  return LIGHT_ACCENTS.some(accent => accent.id === value);
+}
+
+function savedAccent(): LightAccent {
+  try {
+    const value = localStorage.getItem(ACCENT_KEY);
+    return isLightAccent(value) ? value : 'green';
+  } catch { return 'green'; }
+}
 
 function savedTheme(): ThemePreference {
   try {
@@ -85,6 +97,7 @@ export class App implements OnInit {
   readonly typeColor = (type: string): string => this.nodeColors.get(type);
   private readonly systemDark = window.matchMedia('(prefers-color-scheme: dark)');
   readonly theme = signal<ThemePreference>(savedTheme());
+  readonly lightAccent = signal<LightAccent>(savedAccent());
   readonly systemIsDark = signal(this.systemDark.matches);
   readonly effectiveTheme = computed(() => this.theme() === 'system' ? (this.systemIsDark() ? 'dark' : 'light') : this.theme());
   readonly graph = signal<Graph>({ pages: [], links: [], linkErrors: 0 });
@@ -204,6 +217,12 @@ export class App implements OnInit {
       if (value === 'system') localStorage.removeItem(THEME_KEY);
       else localStorage.setItem(THEME_KEY, value);
     } catch { /* The in-memory choice still works when storage is unavailable. */ }
+  }
+
+  chooseLightAccent(value: string) {
+    if (this.effectiveTheme() !== 'light' || !isLightAccent(value)) return;
+    this.lightAccent.set(value);
+    try { localStorage.setItem(ACCENT_KEY, value); } catch { /* Still apply this session. */ }
   }
 
   ngOnInit() { this.load(); }

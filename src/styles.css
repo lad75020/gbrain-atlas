@@ -22,13 +22,13 @@ button.atlas-icon-button.rings-order[aria-pressed='true'] { color: #a4f3cd; back
   --settings-text: #233f47;
   --settings-surface: #f4faf8;
   --settings-control: #fff;
-  --settings-border: #b8cfcc;
+  --settings-border: var(--accent-border, #b8cfcc);
   --settings-muted: #385862;
   --settings-error: #8e2c20;
 }
 .shell[data-theme=light] app-authoring {
-  --authoring-panel: #eaf4f1;
-  --authoring-accent: #08785b;
+  --authoring-panel: var(--accent-panel, #eaf4f1);
+  --authoring-accent: var(--accent-ink, #08785b);
   --authoring-on-accent: #fff;
   --authoring-scheme: light;
 }
