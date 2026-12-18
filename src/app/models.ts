@@ -51,13 +51,21 @@ export type LiteralSearchEvent =
   | { kind: 'batch'; results: SearchResult[] }
   | { kind: 'progress' | 'done'; coverage: LiteralCoverage };
 
+export interface ConnectionRemoval {
+  from: { slug: string; source_id: string };
+  to: { slug: string; source_id: string };
+  type: string;
+  source: string;
+}
+
 export interface ConnectionNode {
   slug: string;
   source_id: string;
   depth: number;
   via: 'incoming' | 'outgoing';
   type: string;
-  source: string;
+  source: string | null;
+  removal?: ConnectionRemoval;
 }
 export interface RankedHub {
   slug: string;

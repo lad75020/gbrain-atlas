@@ -34,5 +34,6 @@
       @if (view() === 'running' && data.activePartial) { <small>The running list is partial.</small> }
     } @else { <p>Job list unavailable.</p> }
   } @else { <p>Waiting for a live queue update…</p> }
-  <p role="status" [hidden]="!notice()">{{ notice() }}</p>
+  @if (cancelling() !== null) { <p role="status">Requesting cancellation of job #{{ cancelling() }}…</p> }
+  @if (cancellationError()) { <p>{{ cancellationError() }}</p> }
 </section>

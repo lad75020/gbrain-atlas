@@ -1,3 +1,5 @@
+import { ToastOutlet } from './toast-outlet';
+import { Toasts } from './toasts';
 import { Authoring } from './authoring';
 import { PageStructure } from './page-structure';
 import { LiquidHighlight } from './liquid-highlight.directive';
@@ -18,6 +20,7 @@ import { Activity } from './activity';
 import { historyTarget, recordPage, replayPage, type InspectorHistory } from './inspector-history';
 import { inspectorTitle } from './inspector-title';
 import { createNodeColors } from './node-colors';
+import { connectionRemovalLabel, removeConnection } from './connection-removal';
 import type { ConnectionNode, DateField, Detail, DiscoveryScan, Graph, Link, LiteralCoverage, MalformedReport, PageTarget, RankedHubs, SearchMode, SearchResult, TrashItem, UpdateRange } from './models';
 
 type ThemePreference = 'system' | 'dark' | 'light';
@@ -25,7 +28,7 @@ const ATLAS_TABS = [
   { id: 'activity', label: 'Activity' },
   { id: 'exact', label: 'Ring View' },
   { id: 'galaxy', label: 'Galaxy' },
-  { id: 'ranked', label: 'Server-ranked hubs' },
+  { id: 'ranked', label: 'Hubs' },
   { id: 'discovery', label: 'Project Links' },
   { id: 'orphans', label: 'Orphans' },
   { id: 'search', label: 'Search' },
@@ -58,12 +61,14 @@ function savedTheme(): ThemePreference {
 
 @Component({
   selector: 'app-root',
-  imports: [DatePipe, NgTemplateOutlet, FormsModule, OperationsHealth, JobManager, Settings, PageRecovery, Orphans, GraphPan, Galaxy, Authoring, PageStructure, LiquidHighlight, Activity],
+  providers: [Toasts],
+  imports: [ToastOutlet, DatePipe, NgTemplateOutlet, FormsModule, OperationsHealth, JobManager, Settings, PageRecovery, Orphans, GraphPan, Galaxy, Authoring, PageStructure, LiquidHighlight, Activity],
   templateUrl: './app.html',
   styleUrl: './app.css',
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class App implements OnInit {
+  private readonly toasts = inject(Toasts);
   readonly inspectorTitle = inspectorTitle;
   private readonly api = inject(BrainApi);
   readonly connectionMode = signal('connected');
@@ -75,12 +80,24 @@ export class App implements OnInit {
   readonly connectionIndex = signal(0);
   readonly connectionBusy = signal(false);
   readonly connectionError = signal('');
+  readonly connectionRemovalTarget = signal<ConnectionNode | null>(null);
+  readonly connectionRemoving = signal(false);
+  readonly localConnectionWrites = location.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(location.hostname);
+  readonly connectionRemovalLabel = connectionRemovalLabel;
+  readonly canRemoveConnection = computed(() => {
+    const node = this.connectionRemovalTarget();
+    return this.localConnectionWrites && !!node?.removal && !this.connectionRemoving() &&
+      !this.detailLoading() && !this.editBusy() && this.draft() === null && !this.deleting() &&
+      this.connections()?.[this.connectionIndex()] === node;
+  });
   private connectionRequest?: Subscription;
+  private connectionDetailRefresh?: Subscription;
 
   readonly tabs = ATLAS_TABS;
   readonly activeTab = signal<AtlasTab>('exact');
   readonly focusedTab = signal<AtlasTab>('exact');
   private readonly recovery = viewChild.required(PageRecovery);
+  private readonly orphans = viewChild(Orphans);
   private readonly inspector = viewChild.required<ElementRef<HTMLElement>>('inspector');
   private readonly injector = inject(Injector);
   private readonly graphPan = viewChild(GraphPan);
@@ -94,6 +111,7 @@ export class App implements OnInit {
   readonly discoveryBusy = signal(false);
   readonly autoDiscovery = signal(false);
   private discoveryRequest?: Subscription;
+  private requestedDiscoveryId?: string;
   private discoverySubscription?: Subscription;
   private readonly nodeColors = createNodeColors();
   readonly typeColor = (type: string): string => this.nodeColors.get(type);
@@ -139,7 +157,6 @@ export class App implements OnInit {
   });
   private reportRequest?: Subscription;
   private editRequest?: Subscription;
-  readonly notice = signal('');
   readonly startDate = signal('');
   readonly endDate = signal('');
   readonly dateField = signal<DateField>('updated');
@@ -200,6 +217,7 @@ export class App implements OnInit {
       this.reportRequest?.unsubscribe();
       this.editRequest?.unsubscribe();
       this.connectionRequest?.unsubscribe();
+      this.connectionDetailRefresh?.unsubscribe();
       this.rankedRequest?.unsubscribe();
       this.stopDiscovery();
     });
@@ -349,7 +367,7 @@ export class App implements OnInit {
     this.editBusy.set(true); this.editError.set('');
     this.editRequest = this.api.pageMarkdown(target, item.revision).subscribe({
       next: markdown => { this.draft.set(markdown.content); this.editBusy.set(false); },
-      error: () => { this.editError.set('Editable Markdown is unavailable or the page changed. Reopen the page to try again.'); this.editBusy.set(false); },
+      error: () => { this.toasts.error('Editable Markdown is unavailable or the page changed. Reopen the page to try again.', this.editError); this.editBusy.set(false); },
     });
   }
 
@@ -361,13 +379,13 @@ export class App implements OnInit {
       next: () => {
         this.editBusy.set(false);
         if (this.reviewing() !== target) return;
-        this.notice.set('Page saved. The extraction report is historical and was not rerun.');
+        this.toasts.success('Page saved. The extraction report reflects the last extraction run.');
         this.select(target.slug, target.sourceId, true);
       },
       error: response => {
         this.editBusy.set(false);
-        this.editError.set(response.status === 409 ? 'Page changed or became unavailable. Copy your draft before reopening.' :
-          'Save could not be confirmed. Copy your draft and reopen the page before retrying.');
+        this.toasts.error(response.status === 409 ? 'Page changed or became unavailable. Copy your draft before reopening.' :
+          'Save could not be confirmed. Copy your draft and reopen the page before retrying.', this.editError);
       },
     });
   }
@@ -473,7 +491,7 @@ export class App implements OnInit {
 
   pageRestored(target: PageTarget) {
     if (this.trashSelection?.slug === target.slug && this.trashSelection.sourceId === target.sourceId) this.clearSelection();
-    this.notice.set('Page restored to GBrain.');
+    this.toasts.success('Page restored to GBrain.');
     this.load();
     this.refreshSearch();
   }
@@ -508,7 +526,7 @@ export class App implements OnInit {
     const preview = this.deletePreview();
     if (!dialog.open || item !== this.deleteTarget() || (includeLinked && !preview?.children.length)) return;
     dialog.close();
-    this.deleting.set(true); this.deleteError.set(''); this.notice.set('');
+    this.deleting.set(true); this.deleteError.set('');
     this.api.deletePage(slug, sourceId, item.revision, includeLinked ? preview?.confirmation : undefined).subscribe({
       next: result => {
         const removed = result?.deleted ?? [{ slug, sourceId }];
@@ -526,18 +544,18 @@ export class App implements OnInit {
         this.refreshSearch();
         this.recovery().refreshTrash(this.activeTab() === 'trash');
         if (result && result.state !== 'deleted') {
-          this.deleteError.set(`Deletion stopped. ${removed.length} moved to Trash and verified. Check Trash and refresh before retrying.`);
+          this.toasts.error(`Deletion stopped. ${removed.length} moved to Trash and verified. Check Trash and refresh before retrying.`, this.deleteError);
         } else {
-          this.notice.set(result ? `${removed.length} pages moved to Trash.` : 'Page deleted from GBrain.');
+          this.toasts.success(result ? `${removed.length} ${removed.length === 1 ? 'page' : 'pages'} moved to Trash.` : 'Page deleted from GBrain.');
         }
         this.loading.set(false); this.loadingRemaining.set(false); this.linksLoading.set(false);
         this.load();
       },
       error: response => {
         this.deleting.set(false);
-        this.deleteError.set(response.status === 409
+        this.toasts.error(response.status === 409
           ? 'The page or its links changed or could not be verified. Open the delete preview again.'
-          : 'Deletion could not be confirmed. Refresh before trying again.');
+          : 'Deletion could not be confirmed. Refresh before trying again.', this.deleteError);
       },
     });
   }
@@ -581,7 +599,7 @@ export class App implements OnInit {
     if (q.length > (mode === 'literal' ? 500 : 200)) {
       this.searchResults.set(null);
       this.searchLoading.set(false);
-      this.searchError.set('The search text is too long for this mode.');
+      this.toasts.error('The search text is too long for this mode.', this.searchError);
       return;
     }
     this.searchLoading.set(true);
@@ -597,7 +615,7 @@ export class App implements OnInit {
         },
         error: () => {
           this.searchLoading.set(false);
-          this.searchError.set('The connection ended before the scan could be confirmed. Any matches received are shown below.');
+          this.toasts.error('The connection ended before the scan could be confirmed. Any matches received are shown below.', this.searchError);
         },
       });
       return;
@@ -608,7 +626,7 @@ export class App implements OnInit {
         this.searchLoading.set(false);
         if (response.degraded) this.searchNotice.set('GBrain reported reduced search coverage. Some related pages may be missing.');
       },
-      error: () => { this.searchLoading.set(false); this.searchError.set('Search failed. Try again.'); },
+      error: () => { this.searchLoading.set(false); this.toasts.error('Search failed. Try again.'); },
     });
   }
 
@@ -642,7 +660,7 @@ export class App implements OnInit {
   activateTab(tab: AtlasTab) {
     this.focusedTab.set(tab);
     if (tab === this.activeTab()) return;
-    if (this.activeTab() === 'discovery') this.discoverySubscription?.unsubscribe();
+    if (this.activeTab() === 'discovery' && !this.requestedDiscoveryId) this.discoverySubscription?.unsubscribe();
     if (this.activeTab() === 'search' && this.searchMode() === 'literal') this.cancelSearch();
     this.activeTab.set(tab);
     if (tab === 'exact' || tab === 'galaxy') {
@@ -711,6 +729,41 @@ export class App implements OnInit {
     if (next >= 0 && next < (this.connections()?.length ?? 0)) this.connectionIndex.set(next);
   }
 
+  confirmConnectionRemoval(node: ConnectionNode, dialog: HTMLDialogElement) {
+    this.connectionRemovalTarget.set(node);
+    if (this.canRemoveConnection()) dialog.showModal();
+  }
+
+  async removeSelectedConnection(dialog: HTMLDialogElement) {
+    const edge = this.connectionRemovalTarget()?.removal;
+    if (!dialog.open || !edge || !this.canRemoveConnection()) return;
+    this.connectionRemoving.set(true);
+    dialog.close();
+    try {
+      const outcome = await removeConnection(edge);
+      if (outcome.removed) this.toasts.success(outcome.message);
+      else this.toasts.error(outcome.message);
+      if (!outcome.refresh) return;
+      this.reloadConnections();
+      this.load();
+      if (this.activeTab() === 'ranked') this.loadRanked();
+      this.orphans()?.refresh();
+      const current = this.detail();
+      if (!current || current.deletedAt || this.detailLoading()) return;
+      this.connectionDetailRefresh?.unsubscribe();
+      this.connectionDetailRefresh = this.api.detail(current.page.slug, current.page.sourceId).subscribe({
+        next: fresh => {
+          if (this.detail() !== current || this.detailLoading()) return;
+          if (this.draft() === null && !this.editBusy()) this.detail.set(fresh);
+          else this.detail.update(value => value && { ...value, outgoing: fresh.outgoing, incoming: fresh.incoming });
+        },
+        error: () => { /* The graph and traversal reload independently. */ },
+      });
+    } finally {
+      this.connectionRemoving.set(false);
+    }
+  }
+
   reloadConnections() {
     const detail = this.detail();
     this.clearConnections();
@@ -761,7 +814,7 @@ export class App implements OnInit {
         this.discoveryError.set('Could not read discovery progress.');
         return;
       }
-      this.discoveryScan.set(result);
+      this.updateDiscovery(result);
       this.discoveryError.set('');
     });
   }
@@ -772,16 +825,26 @@ export class App implements OnInit {
     this.discoveryError.set('');
     this.discoveryRequest = this.api.startDiscovery(this.autoDiscovery()).subscribe({
       next: result => {
-        this.discoveryScan.set(result);
+        this.requestedDiscoveryId = result.id;
+        this.updateDiscovery(result);
         this.discoveryBusy.set(false);
-        if (this.activeTab() === 'discovery') this.loadDiscovery(0);
+        if (this.activeTab() === 'discovery' || this.requestedDiscoveryId) this.loadDiscovery(0);
       },
       error: response => {
         this.discoveryBusy.set(false);
         if (response.status === 409 && this.activeTab() === 'discovery') this.loadDiscovery(0);
-        else this.discoveryError.set(response.error?.error ?? 'Could not start discovery.');
+        this.toasts.error(response.error?.error ?? 'Could not start discovery.');
       },
     });
+  }
+
+  private updateDiscovery(scan: DiscoveryScan | null) {
+    this.discoveryScan.set(scan);
+    if (!scan || scan.id !== this.requestedDiscoveryId || scan.state === 'running') return;
+    this.requestedDiscoveryId = undefined;
+    if (this.activeTab() !== 'discovery') this.discoverySubscription?.unsubscribe();
+    if (scan.state === 'done') this.toasts.success(`Scan complete. ${scan.count} candidates.`);
+    else this.toasts.error(scan.state === 'partial' ? 'Discovery finished with partial results.' : 'Discovery failed while reading the project or page inventory.');
   }
 
   linkCandidate(id: string) {
@@ -790,13 +853,18 @@ export class App implements OnInit {
     this.discoveryError.set('');
     this.discoveryRequest = this.api.linkCandidate(id).subscribe({
       next: candidate => {
+        if (candidate.state === 'linked' || candidate.state === 'duplicate') {
+          this.toasts.success(candidate.message ?? 'Link verified.');
+        } else {
+          this.toasts.error(candidate.message ?? 'Could not verify the review action.');
+        }
         this.discoveryScan.update(scan => scan && ({
           ...scan, candidates: scan.candidates.map(item => item.id === id ? candidate : item),
         }));
         this.discoveryBusy.set(false);
       },
       error: response => {
-        this.discoveryError.set(response.error?.error ?? 'Could not verify the review action.');
+        this.toasts.error(response.error?.error ?? 'Could not verify the review action.');
         this.discoveryBusy.set(false);
       },
     });

@@ -45,7 +45,7 @@ function decode(result, native, name, strict) {
   const notices = result._meta?.gbrain_notices ?? structured?.gbrain_notices ?? [];
   const listing = ['list_pages', 'list_jobs', 'get_versions', 'get_links', 'get_backlinks'].includes(name);
   const linkListing = name === 'get_links' || name === 'get_backlinks';
-  if (strict && ['find_orphans', 'find_pages', 'get_links', 'get_backlinks', 'list_pages', 'get_page'].includes(name) &&
+  if (strict && ['find_orphans', 'find_pages', 'get_links', 'get_backlinks', 'list_pages', 'get_page', 'get_active_schema_pack'].includes(name) &&
       (result._meta?.degraded || structured?.degraded || notices.some(notice => notice.kind !== 'info') ||
         blocks.slice(1).some(block => /^\[gbrain degraded[:\]]/.test(block.text)))) {
     throw new Error('Degraded GBrain response');
@@ -105,7 +105,7 @@ function httpTransport(url, trustedMcpUrl) {
   return new StreamableHTTPClientTransport(endpoint, options);
 }
 
-export function createGBrainClient({ url, trustedMcpUrl, stdio } = {}) {
+export function createGBrainClient({ url, trustedMcpUrl, stdio, connectionRemoval = false } = {}) {
   let connection;
   const connected = () => connection ??= connect().catch(error => { connection = undefined; throw error; });
   async function connect() {
@@ -154,7 +154,7 @@ export function createGBrainClient({ url, trustedMcpUrl, stdio } = {}) {
       throw new Error('Unexpected GBrain tool catalog size');
     },
     async call(name, args = {}, { signal, strict = false, toolEnvelope = false, allowBodyOmission = false, rejectIncomplete = Boolean(signal), timeout = 45000 } = {}) {
-      if (stdio && !stdioReads.has(name)) throw new Error('Tool unavailable over Atlas stdio');
+      if (stdio && !stdioReads.has(name) && !(connectionRemoval && ['whoami', 'remove_link'].includes(name))) throw new Error('Tool unavailable over Atlas stdio');
       const timing = atlasPerformance.mcp(stdio ? 'stdio' : 'http', name);
       let phase = 'connect', started = performance.now();
       let connectMs = 0, rpcMs = 0, decodeMs = 0, outcome = 'error';

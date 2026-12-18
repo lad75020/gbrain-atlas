@@ -12,7 +12,11 @@ import { createAtomBacklog, createOperationsHealth } from './operations-health.m
 
 const executeFile = promisify(execFile);
 const worktree = realpathSync(fileURLToPath(new URL('../', import.meta.url)));
-const models = Object.freeze(['litellm:openai/gpt-6-luna', 'litellm:openai/gpt-6.1-sol']);
+const models = Object.freeze([
+  'litellm:openai/gpt-6-luna', 'litellm:openai/gpt-6.1-sol',
+  'litellm:z-ai/glm-5.3-flashx', 'litellm:deepseek/deepseek-v4.1-flash',
+  'litellm:anthropic/claude-haiku-5.5',
+]);
 const isTransport = value => value === 'http' || value === 'stdio';
 const reject = (status, error) => ({ status, body: { error } });
 const ok = body => ({ status: 200, body });

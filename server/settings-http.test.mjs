@@ -258,8 +258,9 @@ test('all canvas routes use stdio with HTTP selected and with the wrapper offlin
 
 test('Atlas performs only the allowlisted model CLI operations and requires exact readback', { timeout: 15000 }, async t => {
   const f = await setup(t);
+  const models = [luna, sol, 'litellm:z-ai/glm-5.3-flashx', 'litellm:deepseek/deepseek-v4.1-flash', 'litellm:anthropic/claude-haiku-5.5'];
   const disabled = await f.start({ optIn: false });
-  assert.deepEqual(await disabled.get(model), { current: luna, readable: true, models: [luna, sol], writable: false });
+  assert.deepEqual(await disabled.get(model), { current: luna, readable: true, models, writable: false });
   assert.equal((await disabled.write(model, { model: sol })).status, 403);
   await disabled.stop();
 
@@ -268,7 +269,7 @@ test('Atlas performs only the allowlisted model CLI operations and requires exac
   await untrusted.stop();
 
   const a = await f.start();
-  assert.deepEqual(await a.get(model), { current: luna, readable: true, models: [luna, sol], writable: true });
+  assert.deepEqual(await a.get(model), { current: luna, readable: true, models, writable: true });
   assert.equal((await a.write(model, { model: 'openai:gpt-6-luna' })).status, 400);
   assert.equal((await a.write(model, { model: sol, key: 'fallback' })).status, 400);
   assert.equal((await a.write(model, { model: sol }, { origin: 'https://example.test' })).status, 403);

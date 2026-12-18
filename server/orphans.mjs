@@ -3,6 +3,28 @@ import { identity, readEdges, validGraphSlug } from './connections.mjs';
 import { exactPage, validSource } from './malformed-pages.mjs';
 
 export const orphanWriteSource = 'brain';
+// Verified against GBrain's bundled manifest. The MCP operation reports a
+// content identity and a count, but does not return the verb declarations.
+const supportedPack = 'gbrain-base-v2@1.8.0+10d9451c';
+const declaredLinkTypes = Object.freeze([
+  'relates_to', 'advises', 'appeared_in', 'attended', 'attributed_to', 'authored',
+  'awaiting_reply_from', 'derived_from', 'discusses', 'founded', 'hosted', 'invested_in',
+  'mentions', 'owes_to', 'partner_of', 'redirects_to', 'sourced_from', 'supersedes', 'works_at',
+]);
+const validLinkType = type => typeof type === 'string' && type === type.trim() && /^[a-z][a-z0-9_]{0,127}$/.test(type);
+
+export async function readOrphanLinkTypes(call, signal) {
+  const deadline = AbortSignal.any([AbortSignal.timeout(6_000), ...(signal ? [signal] : [])]);
+  try {
+    const pack = await call('get_active_schema_pack', {}, { ...strict(deadline), timeout: 6_000 });
+    deadline.throwIfAborted();
+    return pack?.identity === supportedPack && pack.link_types_count === declaredLinkTypes.length &&
+      !pack.error && !pack.degraded ? declaredLinkTypes : [];
+  } catch {
+    signal?.throwIfAborted();
+    return [];
+  }
+}
 const pageSize = 100;
 const lookupSize = 50;
 const validCount = n => Number.isSafeInteger(n) && n >= 0;
@@ -25,19 +47,23 @@ async function readTool(brain, name, signal) {
   return brain.mode !== 'stdio' || (await brain.tools({ signal })).has(name);
 }
 
-export async function listOrphans(brain, signal) {
+export async function listOrphans(brain, signal, { includeExcluded = false } = {}) {
   const deadline = AbortSignal.any([AbortSignal.timeout(35_000), ...(signal ? [signal] : [])]);
   const rows = new Map(), cursors = new Set();
   let total = null, excluded = null, connectorRendersExcluded = null, cursor;
   const result = (state, message) => ({
-    state, message, pages: [...rows.values()].sort(sortPages), total, excluded, connectorRendersExcluded,
+    state, message, pages: [...rows.values()].sort(sortPages), total,
+    excluded: includeExcluded ? null : excluded,
+    connectorRendersExcluded: includeExcluded ? null : connectorRendersExcluded,
   });
   try {
     if (!await readTool(brain, 'find_orphans', deadline)) return result('unavailable', 'GBrain does not offer islanded orphan listing on this transport.');
     do {
+      deadline.throwIfAborted();
       const page = await brain.call('find_orphans', {
-        mode: 'islanded', limit: pageSize, ...(cursor && { cursor }),
+        mode: 'islanded', limit: pageSize, ...(includeExcluded && { include_pseudo: true }), ...(cursor && { cursor }),
       }, strict(deadline));
+      deadline.throwIfAborted();
       if (page?.error || !Array.isArray(page?.orphans) || page.orphans.length > pageSize ||
           !validCount(page.total_orphans) || typeof page.complete !== 'boolean' ||
           [page.excluded, page.connector_renders_excluded].some(n => n != null && !validCount(n))) {
@@ -133,31 +159,43 @@ const unverified = () => outcome(502, 'unverified', 'Atlas could not verify the 
 
 export function createOrphanLinker(call) {
   const busy = new Set(), pending = new Map();
+  const pendingRequests = new Map();
   return async body => {
-    const { slug, targetSlug, sourceId, requestId, checkOnly = false } = body ?? {};
+    const { slug, targetSlug, sourceId, requestId, linkType, checkOnly = false } = body ?? {};
     if (!writable(slug) || !writable(targetSlug) || slug === targetSlug || sourceId !== orphanWriteSource ||
         typeof requestId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(requestId) ||
         typeof checkOnly !== 'boolean') return outcome(400, 'blocked', 'Choose two different pages in the brain source.');
+    if (!validLinkType(linkType)) return outcome(400, 'blocked', 'Choose a declared GBrain link type.');
     const from = { slug, source_id: sourceId }, to = { slug: targetSlug, source_id: sourceId };
     const key = identity(from), targetKey = identity(to);
-    const hash = createHash('sha256').update(JSON.stringify([key, targetKey, requestId])).digest('hex');
+    const hash = createHash('sha256').update(JSON.stringify([key, targetKey, linkType, requestId])).digest('hex');
     const provenance = 'atlas-orphans-' + hash.slice(0, 32);
-    if (busy.has(key) || busy.has(targetKey)) return outcome(409, 'busy', 'A link request involving this page is in progress.');
-    if (pending.has(key) && pending.get(key) !== provenance) {
+    const locks = [key, targetKey, requestId];
+    if (locks.some(lock => busy.has(lock))) return outcome(409, 'busy', 'A link request involving this page or request ID is in progress.');
+    if ((pending.has(key) && pending.get(key) !== provenance) ||
+        (pendingRequests.has(requestId) && pendingRequests.get(requestId) !== provenance)) {
       return outcome(409, 'stale', 'A previous write for this page is still unverified. The list may be stale.');
     }
-    busy.add(key);
-    busy.add(targetKey);
+    for (const lock of locks) busy.add(lock);
     const hasOwnEdge = outgoing => outgoing.some(edge => identity(edge.to) === targetKey &&
-      edge.type === '' && edge.source === provenance);
-    const confirm = () => { pending.delete(key); return verified(); };
+      edge.type === linkType && edge.source === provenance);
+    const readOwnEdge = signal => readEdges(call, from, 'outgoing', signal, { link_type: linkType });
+    const confirm = () => {
+      pending.delete(key);
+      pendingRequests.delete(requestId);
+      return verified();
+    };
     try {
       const signal = AbortSignal.timeout(12_000);
       if (checkOnly || pending.has(key)) {
-        return hasOwnEdge(await readEdges(call, from, 'outgoing', signal)) ? confirm() : unverified();
+        return hasOwnEdge(await readOwnEdge(signal)) ? confirm() : unverified();
       }
-      const endpoints = await Promise.all([from, to].map(target => resolveEndpoint(call, target, signal)));
-      if (!endpoints.every(Boolean)) return outcome(409, 'stale', 'A page is unavailable or its slug is ambiguous. Refresh the list and choose again.');
+      const [fromResolved, toResolved, linkTypes] = await Promise.all([
+        resolveEndpoint(call, from, signal),
+        resolveEndpoint(call, to, signal),
+        readOrphanLinkTypes(call, signal),
+      ]);
+      if (!fromResolved || !toResolved) return outcome(409, 'stale', 'A page is unavailable or its slug is ambiguous. Refresh the list and choose again.');
       // The islanded scan counts edges to live pages across visible sources,
       // including dated relationships outside their validity interval.
       const scope = { source_id: '__all__', status: 'all' };
@@ -169,22 +207,24 @@ export function createOrphanLinker(call) {
         return outcome(409, 'stale', 'A link already exists between these pages. Refresh the list.');
       }
       if (outgoing.length || incoming.length) return outcome(409, 'stale', 'This page now has links. Refresh the list.');
+      if (!linkTypes.length) return outcome(502, 'blocked', 'Atlas could not verify the active GBrain link types.');
+      if (!linkTypes.includes(linkType)) return outcome(400, 'blocked', 'Choose a link type declared by the active GBrain schema.');
       signal.throwIfAborted();
       pending.set(key, provenance);
+      pendingRequests.set(requestId, provenance);
       try {
-        await call('add_link', { from: slug, to: targetSlug, link_type: '', link_source: provenance, request_id: requestId }, {
+        await call('add_link', { from: slug, to: targetSlug, link_type: linkType, link_source: provenance, request_id: requestId }, {
           strict: true, timeout: 12_000, signal: AbortSignal.timeout(12_000),
         });
       } catch {
         // A failed response can follow a committed write. Reconcile with a fresh read.
       }
-      return hasOwnEdge(await readEdges(call, from, 'outgoing', AbortSignal.timeout(12_000))) ? confirm() : unverified();
+      return hasOwnEdge(await readOwnEdge(AbortSignal.timeout(12_000))) ? confirm() : unverified();
     } catch {
       return checkOnly || pending.has(key) ? unverified()
         : outcome(502, 'blocked', 'Atlas could not complete its live endpoint and link checks.');
     } finally {
-      busy.delete(key);
-      busy.delete(targetKey);
+      for (const lock of locks) busy.delete(lock);
     }
   };
 }

@@ -20,11 +20,12 @@ import { addTrashLinkCounts, listTrash, localTrashLinkCounts, localTrashReview, 
 import { deletionPlan, deleteExclusivePages, localDeletionRead, softDeletePage } from './page-deletion.mjs';
 
 import { rankHubs, traverse, validGraphSlug } from './connections.mjs';
+import { createConnectionRemover, localConnectionStorage, sourceBoundConnectionClient } from './connection-removal.mjs';
 import { createProjectDiscovery } from './project-discovery.mjs';
 import { scanLiteral, semanticSearch } from './search.mjs';
 import { createContradictionCheck } from './contradiction-check.mjs';
 import { evidenceReview } from './evidence-review.mjs';
-import { createOrphanLinker, listOrphans, searchOrphanTargets, validLinkSearch } from './orphans.mjs';
+import { createOrphanLinker, listOrphans, readOrphanLinkTypes, searchOrphanTargets, validLinkSearch } from './orphans.mjs';
 import { createAuthoring, extractionReview, inspectPage, learnedReview, pageBaseline } from './authoring.mjs';
 
 const app = express();
@@ -156,7 +157,7 @@ operation('graph.hubs', 'get', '/api/graph/ranked-hubs', brainRoute(async (req, 
   catch { res.status(502).json({ error: 'GBrain ranked hubs or coverage are unavailable.' }); }
 }));
 
-const connections = brainRoute(async (req, res, { call }) => {
+const connections = brainRoute(async (req, res, { call, mode: transport }) => {
   const { slug, sourceId, depth = '1', direction = 'both', mode = 'connected', linkType } = req.query;
   const streaming = req.path.endsWith('/stream');
   const levels = mode === 'descendants' || depth === 'all' ? Infinity : typeof depth === 'string' ? Number(depth) : NaN;
@@ -192,7 +193,7 @@ const connections = brainRoute(async (req, res, { call }) => {
   }
   try {
     const result = await traverse(call, { slug, source_id: sourceId }, {
-      depth: levels, direction, linkType,
+      depth: levels, direction, linkType, removal: transport === 'http' && trustedAuthoring && Boolean(deletionRead && connectionStorage),
       descendants: mode === 'descendants', signal, onBatch: streaming ? nodes => send('batch', { nodes }) : undefined,
     });
     if (streaming) send('done', { count: result.nodes.length });
@@ -315,6 +316,7 @@ let discovery;
 let authoring, trustedAuthoring, contradictionCheck;
 let cancelJob;
 let linkOrphan;
+let removeConnection, connectionStorage;
 
 const orphanRead = fn => route(async (req, res) => {
   const controller = new AbortController();
@@ -328,9 +330,13 @@ const orphanRead = fn => route(async (req, res) => {
   }
 });
 
-operation('orphans.list', 'get', '/api/orphans', orphanRead(async (_req, res, brain, signal) => {
-  const list = await listOrphans(brain, signal);
-  if (!res.destroyed) res.json({ ...list, writable: brain.mode === 'http' && trustedAuthoring });
+operation('orphans.list', 'get', '/api/orphans', orphanRead(async (req, res, brain, signal) => {
+  const writable = brain.mode === 'http' && trustedAuthoring;
+  const [list, linkTypes] = await Promise.all([
+    listOrphans(brain, signal, { includeExcluded: req.query.include_pseudo === 'true' }),
+    writable ? readOrphanLinkTypes(brain.call, signal) : [],
+  ]);
+  if (!res.destroyed) res.json({ ...list, writable, linkTypes });
 }));
 operation('orphans.targets', 'get', '/api/orphans/targets', orphanRead(async (req, res, brain, signal) => {
   if (!validLinkSearch(req.query)) return res.status(400).json({ error: 'Use letters, numbers, slashes, dots, underscores or hyphens.' });
@@ -345,6 +351,13 @@ app.post('/api/orphans/link', requireLocalWrite, express.json({ limit: '2kb', in
   if (status === 200) invalidateHealth();
   if (!res.destroyed) res.status(status).json(body);
 }), operationError('Invalid orphan link request'));
+
+app.delete('/api/page/connections', requireLocalWrite, express.json({ limit: '4kb', inflate: false }), httpWrite(async (req, res) => {
+  if (!trustedAuthoring) return res.status(403).json({ error: 'Connection removal requires trusted loopback GBrain HTTP.' });
+  const { status, body } = await removeConnection(req.body);
+  if (body.state === 'removed' || body.state === 'unverified') invalidateHealth();
+  if (!res.destroyed) res.status(status).json(body);
+}), operationError('Invalid connection removal request'));
 
 operation('jobs.read', 'get', '/api/jobs', brainRoute(async (req, res, { call, mode }) => {
   const signal = req.signal ? AbortSignal.any([req.signal, AbortSignal.timeout(3500)]) : AbortSignal.timeout(3500);
@@ -692,6 +705,10 @@ export function startAtlas({ trustedOperationsMcpUrl = defaultMcpUrl, stdio, gra
   cancelJob = createJobCancellation(http.call);
   linkOrphan = createOrphanLinker(http.call);
   deletionRead = trustedMcp ? localDeletionRead(process.env.ATLAS_GBRAIN_CLI) : null;
+  const cli = process.env.ATLAS_GBRAIN_CLI;
+  connectionStorage = trustedMcp ? localConnectionStorage(cli) : null;
+  removeConnection = createConnectionRemover(http.call, deletionRead, connectionStorage,
+    source => sourceBoundConnectionClient(cli, source));
   trashLinkCounts = trustedMcp ? (readTrashLinkCounts ?? localTrashLinkCounts(process.env.ATLAS_GBRAIN_CLI)) : null;
   trashReview = trustedMcp ? (reviewTrash ?? localTrashReview(process.env.ATLAS_GBRAIN_CLI)) : null;
   authoring = createAuthoring(http);

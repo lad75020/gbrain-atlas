@@ -37,13 +37,40 @@
 }
 
 .orphans-header, .orphan-row { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: .75rem; }
+.orphans-title { display: flex; align-items: center; gap: .5rem; }
 .orphans-header h2 { margin: 0; font-size: 16px; }
+.orphan-scope { display: inline-flex; align-items: center; gap: .5rem; min-height: 24px; }
+.orphan-scope input {
+  appearance: none;
+  display: inline-grid;
+  align-items: center;
+  width: 2rem;
+  height: 1.1rem;
+  margin: 0;
+  padding: .12rem;
+  border: 1px solid var(--orphan-metadata);
+  border-radius: 1rem;
+  background: var(--orphan-input);
+}
+.orphan-scope input::before {
+  content: '';
+  width: .68rem;
+  height: .68rem;
+  border-radius: 50%;
+  background: var(--orphan-metadata);
+}
+.orphan-scope input:checked { border-color: var(--orphan-focus); background: var(--orphan-row-hover); }
+.orphan-scope input:checked::before { justify-self: end; background: var(--orphan-focus); }
+.orphan-scope input:disabled { opacity: .6; }
+@media (forced-colors: active) {
+  .orphan-scope input { appearance: auto; width: auto; height: auto; }
+  .orphan-scope input::before { content: none; }
+}
 h3 { font-size: 12px; }
 p, #orphan-search-status { color: var(--orphan-muted); }
 .alert { background: var(--orphan-error-bg); color: var(--orphan-error); padding: 12px 18px; font-size: 12px; border-radius: 5px; }
 
 .orphan-pages { padding: 0; margin: 0 0 1.25rem; list-style: none; }
-.orphan-pages > li { padding: .6rem 0; border-top: 1px solid var(--orphan-divider); }
 .orphan-page {
   background: transparent;
   color: inherit;
@@ -58,19 +85,44 @@ p, #orphan-search-status { color: var(--orphan-muted); }
 .orphan-page:hover { background: var(--orphan-row-hover); }
 small { display: block; color: var(--orphan-metadata); font-size: 10px; }
 
-.outline, .orphan-picker input {
+.outline, .orphan-picker input, .orphan-picker select {
   border: 1px solid var(--orphan-control-border);
   border-radius: 5px;
   color: var(--orphan-control-text);
   font-size: 12px;
 }
-.outline { background: var(--orphan-control); min-height: 36px; padding: 0 13px; }
+.outline { background: var(--orphan-control); }
 .outline:hover:enabled { background: var(--orphan-control-hover); }
-button:focus-visible, input:focus-visible { outline-color: var(--orphan-focus); }
+.atlas-icon-button .spinner { margin-inline-end: 0; }
+button:focus-visible, input:focus-visible, select:focus-visible { outline-color: var(--orphan-focus); }
 
 .orphan-picker { display: grid; justify-items: start; gap: .5rem; padding: .75rem 0; max-width: 32rem; }
-.orphan-picker input, #orphan-options { box-sizing: border-box; width: 100%; min-width: 0; background: var(--orphan-input); }
-.orphan-picker input { padding: 8px 12px; color: inherit; }
+.orphan-picker-fields { display: flex; flex-wrap: wrap; gap: .5rem; width: 100%; }
+.orphan-picker-field { display: grid; align-content: start; gap: .5rem; flex: 1 1 9rem; min-width: 0; }
+.orphan-search-field { flex: 2 1 13rem; }
+.orphan-picker input, .orphan-picker select, #orphan-options { box-sizing: border-box; width: 100%; min-width: 0; background: var(--orphan-input); }
+.orphan-picker input, .orphan-picker select { min-height: 34px; padding: 6px 12px; color: inherit; }
 #orphan-options { margin: 0; padding: .25rem; list-style: none; max-height: 14rem; overflow: auto; border: 1px solid var(--orphan-control-border); border-radius: 5px; }
 #orphan-options li { cursor: pointer; border-radius: .25rem; padding: .5rem; }
 #orphan-options li:hover, #orphan-options [aria-selected="true"] { background: var(--orphan-row-hover); }
+
+.orphans-title { flex: 1; min-inline-size: 0; }
+.orphan-scope input { flex: none; }
+.orphan-notices { display: grid; margin-block: .5rem; }
+.orphan-notices p { margin: 0; }
+.orphan-pager { display: flex; justify-content: space-between; align-items: center; gap: .5rem; text-align: center; }
+button[aria-disabled='true'] { opacity: .4; cursor: not-allowed; }
+.outline[aria-disabled='true']:hover { background: var(--orphan-control); }
+.orphan-pages { position: relative; }
+.orphan-pages > li { position: relative; }
+.orphan-pages > .orphan-off-page {
+  position: absolute;
+  inset: 0 0 auto;
+  block-size: 0;
+  overflow: clip;
+  visibility: hidden;
+}
+.orphan-pages h3 { margin: 0; padding-block: .65rem .25rem; }
+.orphan-continuation { position: absolute; inset-inline: 0; visibility: hidden; }
+.orphan-item-body { padding: .6rem 0; border-top: 1px solid var(--orphan-divider); }
+.orphan-row { flex-wrap: nowrap; }

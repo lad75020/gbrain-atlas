@@ -3,9 +3,9 @@
   border: 1px solid var(--settings-border, #42545d);
   border-radius: 5px;
   color: inherit;
-  padding: 6px 10px;
 }
-.gear, .close {
+button[type=submit], .embedding-list button { padding: 6px 10px; }
+.close {
   display: grid;
   place-items: center;
   width: 34px;
@@ -34,5 +34,4 @@ input { accent-color: #64b79f; }
 select { width: 100%; background: var(--settings-control, #1b2b35); border: 1px solid var(--settings-border, #42545d); border-radius: 5px; color: inherit; padding: 6px; }
 p { margin: 7px 0; line-height: 1.45; color: var(--settings-muted, #b3c4c6); overflow-wrap: anywhere; }
 .settings-error { color: var(--settings-error, #ffbdad); }
-.settings-status:empty { margin: 0; }
 .embedding-list { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; margin: 4px 0; padding: 0; list-style: none; }

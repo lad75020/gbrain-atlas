@@ -1,4 +1,5 @@
 <div class="shell" appLiquidHighlight [attr.data-theme]="effectiveTheme()" [attr.data-light-accent]="effectiveTheme() === 'light' ? lightAccent() : null">
+  <atlas-toast-outlet />
   <aside class="sidebar" aria-label="Knowledge navigation">
     <div class="brand"><span class="brand-mark">✳</span><span>gbrain<span class="brand-light"> / atlas</span></span></div>
     <div class="page-actions">
@@ -6,12 +7,15 @@
       <button type="button" class="outline atlas-icon-button" aria-label="Write to GBrain" aria-haspopup="dialog" title="Write to GBrain" (click)="authoring.open()">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m4 16-.5 4.5L8 20 20 8l-4-4L4 16Zm10-10 4 4" /></svg>
       </button>
+      <app-settings [theme]="theme()" [showLightAccent]="effectiveTheme() === 'light'" [lightAccent]="lightAccent()"
+        (themeChange)="chooseTheme($event)" (lightAccentChange)="chooseLightAccent($event)" />
     </div>
     <app-operations-health #health [malformedReview]="malformedReview()" />
     @if (health.hasReviewableMalformed()) {
       <button class="outline" type="button" (click)="openMalformed(malformedDialog)">Review malformed items</button>
     }
     <dialog #malformedDialog class="malformed-dialog" aria-labelledby="malformed-heading">
+      <atlas-toast-outlet [dialog]="malformedDialog" />
       <h2 id="malformed-heading">Malformed extraction items</h2>
       <p>The extractor reported malformed output. That does not necessarily mean the original page is damaged.</p>
       @if (malformedError()) { <p role="alert">Atlas could not read the latest extraction report.</p> }
@@ -48,13 +52,7 @@
   </aside>
 
   <main class="main" [class.ranked-view]="activeTab() === 'ranked'">
-    <header class="topbar">
-      <h1 class="visually-hidden">GBrain Atlas</h1>
-      <div class="top-right">
-        <app-settings [theme]="theme()" [showLightAccent]="effectiveTheme() === 'light'" [lightAccent]="lightAccent()"
-          (themeChange)="chooseTheme($event)" (lightAccentChange)="chooseLightAccent($event)" />
-      </div>
-    </header>
+    <h1 class="visually-hidden">GBrain Atlas</h1>
     <div class="workspace">
       <div class="atlas-tabs" role="tablist" aria-label="Atlas views" (keydown)="navigateTabs($event)" (focusout)="resetTabFocus($event)">
         @for (tab of tabs; track tab.id) {
@@ -63,7 +61,6 @@
             [tabIndex]="focusedTab() === tab.id ? 0 : -1" (click)="activateTab(tab.id)">{{ tab.label }}</button>
         }
       </div>
-      @if (notice()) { <div class="graph-status" role="status">{{ notice() }}</div> }
       @for (tab of tabs; track tab.id) {
         <section role="tabpanel" [id]="'panel-' + tab.id" [attr.aria-labelledby]="'tab-' + tab.id"
           [hidden]="activeTab() !== tab.id" tabindex="0">
@@ -111,7 +108,7 @@
                         }
                         @case ('partial') { <p>Partial results. Some searches, page checks, or link writes could not be confirmed.</p> }
                         @case ('error') { <p>Discovery failed while reading the project or page inventory.</p> }
-                        @default { <p>Scan complete. {{ scan.count }} candidates.</p> }
+                        @default { <p>{{ scan.count }} candidates</p> }
                       }
                       @if (scan.degraded) { <p>Search reported held or degraded coverage.</p> }
                       @if (scan.failedQueries || scan.skippedRows) { <p>{{ scan.failedQueries }} failed queries · {{ scan.skippedRows }} skipped or unverified rows</p> }
@@ -129,7 +126,8 @@
                           </div>
                           <small>{{ candidate.from.source_id }}/{{ candidate.from.slug }} → {{ candidate.to.source_id }}/{{ candidate.to.slug }}</small>
                           <small>{{ candidate.reason }} @if (candidate.cosine !== null) { · raw cosine {{ candidate.cosine }} }</small>
-                          @if (candidate.message) { <small>{{ candidate.message }}</small> }
+                          @if (candidate.state === 'linked') { <small>Linked</small> }
+                          @else if (candidate.message) { <small>{{ candidate.message }}</small> }
                           @if (candidate.state === 'review') {
                             <button type="button" class="outline" [disabled]="discoveryBusy() || scan.state === 'running'" (click)="linkCandidate(candidate.id)">Link pages</button>
                           }
@@ -157,7 +155,12 @@
                       <option value="literal">Literal match</option>
                     </select>
                     <input aria-label="Search memory" aria-describedby="search-help" placeholder="Search your memory…" [ngModel]="query()" (ngModelChange)="query.set($event)" name="query" />
-                    <button class="outline" type="submit">Search</button>
+                    <button class="outline atlas-icon-button" type="submit" aria-label="Search" title="Search">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4 4" /></svg>
+                    </button>
+                    @if (searchLoading()) {
+                      <span role="status"><span class="spinner" aria-hidden="true"></span><span class="visually-hidden">Searching…</span></span>
+                    }
                   </div>
                   <p class="search-help" id="search-help">
                     @switch (searchMode()) {
@@ -184,9 +187,9 @@
                       <p>Excluded slug prefixes: {{ coverage.excludedSlugPrefixes.join(', ') }}</p>
                     }
                   </div>
-                } @else if (searchLoading()) { <p role="status">Searching…</p> }
+                }
                 @if (searchNotice()) { <p class="search-coverage" role="status">{{ searchNotice() }}</p> }
-                @if (searchError()) { <p class="alert" role="alert">{{ searchError() }}</p> }
+                @if (searchError()) { <p class="alert">{{ searchError() }}</p> }
                 @if (searchResults(); as results) {
                   <div class="results" aria-label="Search results">
                     <div class="results-title" role="status">Search results · {{ results.length }}</div>
@@ -332,8 +335,8 @@
     @if (detailError()) { <div class="inspector-status alert" role="alert">{{ detailError() }}</div> }
     @if (historyError()) { <div class="inspector-status alert" role="alert">{{ historyError() }}</div> }
     @if (deleting()) { <div class="inspector-status graph-status" role="status"><span class="spinner" aria-hidden="true"></span> Deleting page…</div> }
-    @if (deleteError()) { <div class="inspector-status alert" role="alert">{{ deleteError() }}</div> }
-    @if (editError()) { <div class="inspector-status alert" role="alert">{{ editError() }}</div> }
+    @if (deleteError()) { <div class="inspector-status alert">{{ deleteError() }}</div> }
+    @if (editError()) { <div class="inspector-status alert">{{ editError() }}</div> }
     @if (editBusy()) { <div class="inspector-status" role="status">{{ draft() === null ? 'Opening Markdown…' : 'Saving page…' }}</div> }
     @if (detailLoading()) { <div class="empty-inspector" role="status"><span class="spinner" aria-hidden="true"></span> Loading page…</div> }
     @else if (detail(); as item) {
@@ -386,7 +389,9 @@
             }
           </p>
         </div>
-        @if (connectionBusy()) { <p role="status">Reading connections… Results appear as they are found.</p> }
+        @if (connectionBusy()) {
+          <p role="status"><span class="spinner" aria-hidden="true"></span><span class="visually-hidden">Reading connections… Results appear as they are found.</span></p>
+        }
         @if (connectionError()) { <p role="alert">{{ connectionError() }} <button type="button" class="outline" (click)="reloadConnections()">Retry</button></p> }
         @if (connections(); as nodes) {
           <div class="connections">
@@ -397,11 +402,21 @@
               <button type="button" class="outline history-button" aria-label="Previous connection" title="Previous connection" [disabled]="connectionIndex() === 0" (click)="navigateConnection(-1)">
                 <span aria-hidden="true">←</span>
               </button>
-              <div class="connections">
+              <div class="connections connection-row">
                 <button type="button" (click)="select(node.slug, node.source_id)">
                   <span class="connection-icon">↗</span><span><strong>{{ node.slug }}</strong>
                   <small>{{ node.source_id }} · depth {{ node.depth }} · {{ node.via }} · {{ node.type || 'untyped' }}</small>
                   @if (node.source) { <small>{{ node.source }}</small> }</span>
+                </button>
+                <button type="button" class="outline atlas-icon-button remove-connection" aria-label="Remove connection" aria-haspopup="dialog"
+                  [title]="node.removal && localConnectionWrites ? 'Remove connection' :
+                    (!node.type || !node.source ? 'GBrain requires both a link type and provenance for exact removal' :
+                      'Exact removal unavailable for this connection')"
+                  [disabled]="!node.removal || !localConnectionWrites || connectionRemoving() || deleting() || editBusy() || draft() !== null"
+                  (click)="confirmConnectionRemoval(node, connectionDeleteDialog)">
+                  <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5" />
+                  </svg>
                 </button>
               </div>
               <button type="button" class="outline history-button" aria-label="Next connection" title="Next connection" [disabled]="connectionIndex() >= nodes.length - 1" (click)="navigateConnection(1)">
@@ -415,7 +430,23 @@
       </div>
     } @else { <div class="empty-inspector"><div class="empty-symbol">✳</div><h2>Nothing selected</h2><p>Choose a page to see its memory, details, and connections.</p></div> }
   </aside>
+  <dialog #connectionDeleteDialog class="page-delete-dialog" aria-labelledby="connection-delete-heading">
+    <atlas-toast-outlet [dialog]="connectionDeleteDialog" />
+    <h2 id="connection-delete-heading">Remove connection?</h2>
+    @if (connectionRemovalTarget()?.removal; as edge) {
+      <p>{{ connectionRemovalLabel(edge) }}</p>
+      <p>This removes every matching link row, including rows from different origins or with historical status. GBrain may also remove manual date statements for the connection.</p>
+      <p>Atlas verifies the group before requesting removal. Concurrent updates can change which rows match, and GBrain may rebuild the connection later.</p>
+    }
+    @if (!canRemoveConnection()) { <p role="alert">This result is no longer available. Close the dialog and check Connections.</p> }
+    <div class="page-delete-actions">
+      <button type="button" class="outline" autofocus (click)="connectionDeleteDialog.close()">Cancel</button>
+      <button type="button" class="delete-page" [disabled]="!canRemoveConnection()"
+        (click)="removeSelectedConnection(connectionDeleteDialog)">Remove connection</button>
+    </div>
+  </dialog>
   <dialog #deleteDialog class="page-delete-dialog" aria-labelledby="page-delete-heading">
+    <atlas-toast-outlet [dialog]="deleteDialog" />
     <h2 id="page-delete-heading">Move page to Trash?</h2>
     @if (deleteTarget(); as target) {
       <p><strong>{{ inspectorTitle(target.page.title, target.page.slug) }}</strong><br>{{ target.page.sourceId }}/{{ target.page.slug }}</p>

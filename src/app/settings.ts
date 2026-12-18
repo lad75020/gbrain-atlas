@@ -1,3 +1,5 @@
+import { ToastOutlet } from './toast-outlet';
+import { Toasts } from './toasts';
 import { ChangeDetectionStrategy, Component, inject, input, output, signal } from '@angular/core';
 import { AtlasError } from './atlas-socket';
 import { Subscription } from 'rxjs';
@@ -15,12 +17,13 @@ export type LightAccent = typeof LIGHT_ACCENTS[number]['id'];
 
 @Component({
   selector: 'app-settings',
-  imports: [FormsModule],
+  imports: [ToastOutlet, FormsModule],
   templateUrl: './settings.html',
   styleUrl: './settings.css',
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class Settings {
+  private readonly toasts = inject(Toasts);
   readonly theme = input.required<string>();
   readonly showLightAccent = input.required<boolean>();
   readonly lightAccent = input.required<LightAccent>();
@@ -33,13 +36,11 @@ export class Settings {
   readonly modelDraft = signal('');
   readonly modelLoading = signal(false);
   readonly saving = signal(false);
-  readonly modelStatus = signal('');
   readonly modelError = signal('');
 
   open(dialog: HTMLDialogElement) {
     if (dialog.open) return;
     this.modelError.set('');
-    this.modelStatus.set('');
     dialog.showModal();
     this.loadModel();
   }
@@ -68,16 +69,15 @@ export class Settings {
     if (this.saving() || !settings?.writable || !settings.readable || !settings.models.includes(model) || model === settings.current) return;
     this.saving.set(true);
     this.modelError.set('');
-    this.modelStatus.set('');
     this.api.saveModel(model).subscribe({
       next: ({ current }) => {
         this.modelSettings.set({ ...settings, current });
         this.saving.set(false);
-        this.modelStatus.set('Main model saved and verified.');
+        this.toasts.success('Main model saved and verified.');
       },
       error: response => {
         this.saving.set(false);
-        this.modelError.set(this.errorMessage(response, 'Atlas could not verify the main model save.'));
+        this.toasts.error(this.errorMessage(response, 'Atlas could not verify the main model save.'));
         this.loadModel();
       },
     });

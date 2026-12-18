@@ -678,6 +678,41 @@ if (process.argv.includes('--serve-orphans-fixture')) {
     assert.deepEqual((await fetch(`${base}/api/trash`).then(response => response.json())).items, []);
   });
 
+  test('connection deletion is local and never writes through an ambient stdio wrapper', async t => {
+    const row = { from_slug: later.slug, to_slug: sample.slug, from_source_id: 'brain', to_source_id: 'brain',
+      link_type: 'mentions', link_source: 'manual', origin_slug: null, origin_source_id: null, origin_field: null, status: 'live' };
+    const pages = [sample, later];
+    const { base, calls, stop } = await startFixture({
+      deletionGraph: { pages, edges: [row] },
+      operations: {
+        gbrain_get_page: args => pages.find(page => page.slug === args.slug && page.source_id === args.source_id),
+        gbrain_get_backlinks: () => [row],
+        gbrain_get_links: () => [row],
+        gbrain_whoami: () => ({ transport: 'stdio', scopes: ['read', 'write'], shared: false,
+          surface: 'full', access: { member: 'fixture-member', bound_by: 'stdio_config' } }),
+        gbrain_remove_link: () => ({ status: 'ok', removed: 1 }),
+      },
+    });
+    t.after(stop);
+    const endpoint = base + '/api/page/connections';
+    const { nodes } = await fetch(endpoint + '?' + new URLSearchParams({
+      slug: sample.slug, sourceId: 'brain', direction: 'incoming',
+    })).then(response => response.json());
+    const edge = nodes[0].removal;
+    assert.deepEqual(edge, { from: { slug: later.slug, source_id: 'brain' }, to: { slug: sample.slug, source_id: 'brain' },
+      type: 'mentions', source: 'manual' });
+    const remove = (origin, confirmed) => fetch(endpoint, { method: 'DELETE',
+      headers: { Origin: origin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ edge, confirmed }) });
+    assert.equal((await remove('http://localhost:9000', true)).status, 403);
+    assert.equal((await remove(base, false)).status, 400);
+    const blocked = await remove(base, true);
+    assert.equal(blocked.status, 503);
+    assert.match((await blocked.json()).message, /authoritative write source/);
+    assert.ok(calls.some(call => call.name === 'gbrain_whoami'));
+    assert.ok(!calls.some(call => call.name === 'gbrain_remove_link'));
+  });
+
   function runOperation(base, operation, { origin = base, body = '{}', site = 'same-origin', type = 'application/json', encoding } = {}) {
     return fetch(`${base}/api/operations/${operation}`, {
       method: 'POST', headers: { Origin: origin, 'Content-Type': type, 'Sec-Fetch-Site': site,
@@ -1186,6 +1221,32 @@ if (process.argv.includes('--serve-orphans-fixture')) {
     assert.match((await fetch(`${fixture.base}/`)).headers.get('content-security-policy'), /wss:\/\/mac-studio\.tail4d2ab4\.ts\.net:4318\b/);
   });
 
+  test('Orphans forwards the expanded scope over HTTP and WebSocket on every cursor window', { timeout: 15_000 }, async t => {
+    const data = orphansFixture();
+    const fixture = await startFixture({ operations: data.operations, drain: { enabled: false }, repair: { enabled: false } });
+    t.after(fixture.stop);
+    const listCalls = () => fixture.calls.filter(call => call.name === 'gbrain_find_orphans').map(call => call.arguments);
+    const defaultList = await fetch(fixture.base + '/api/orphans?include_pseudo=false').then(response => response.json());
+    assert.equal(defaultList.total, 5);
+    assert.ok(listCalls().every(args => !Object.hasOwn(args, 'include_pseudo')));
+    const http = await fetch(fixture.base + '/api/orphans?include_pseudo=true').then(response => response.json());
+    const socket = await connectSocket(t, fixture.base);
+    socket.send({ type: 'call', id: 'expanded', op: 'orphans.list', query: { include_pseudo: 'true' } });
+    const ws = await socket.next(frame => frame.id === 'expanded');
+    assert.equal(ws.status, 200);
+    assert.deepEqual(ws.data, http);
+    assert.equal(http.state, 'complete');
+    assert.equal(http.total, 9);
+    assert.ok(http.pages.some(page => page.slug === data.atom.slug && page.linkable));
+    assert.ok(http.pages.some(page => page.slug === data.render.slug && !page.linkable));
+    const expandedCalls = listCalls().slice(3);
+    assert.equal(expandedCalls.length, 10);
+    assert.ok(expandedCalls.every(args => args.include_pseudo === true && args.mode === 'islanded' && !Object.hasOwn(args, 'source_id')));
+    const cursors = [undefined, 'expanded:2', 'expanded:4', 'expanded:6', 'expanded:8'];
+    assert.deepEqual(expandedCalls.map(args => args.cursor), [...cursors, ...cursors]);
+    assert.equal(fixture.calls.some(call => call.name === 'gbrain_add_link'), false);
+  });
+
   test('Orphans uses all islanded windows, filters slug matches, and reconciles exact writes', { timeout: 15_000 }, async t => {
     const data = orphansFixture();
     const { operations, concept, note, project, uncertain, cross, target } = data;
@@ -1196,9 +1257,11 @@ if (process.argv.includes('--serve-orphans-fixture')) {
     const post = (body, origin = base) => fetch(base + '/api/orphans/link', {
       method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify(body),
     });
-    const request = (page, targetSlug = target.slug) => ({ slug: page.slug, sourceId: page.source_id, targetSlug, requestId: randomUUID() });
+    const request = (page, targetSlug = target.slug) => ({ slug: page.slug, sourceId: page.source_id, targetSlug, linkType: 'relates_to', requestId: randomUUID() });
     const list = await get('/api/orphans');
     assert.equal(list.state, 'complete');
+    assert.equal(list.linkTypes[0], 'relates_to');
+    assert.ok(list.linkTypes.includes('mentions'));
     assert.deepEqual(list.pages.map(row => [row.slug, row.source_id]),
       [concept, note, cross, uncertain, project].map(row => [row.slug, row.source_id]));
     assert.equal(list.excluded, 4);
@@ -1223,12 +1286,14 @@ if (process.argv.includes('--serve-orphans-fixture')) {
     assert.equal((await post(request(project, concept.slug))).status, 409);
     assert.equal(fixture.calls.filter(call => call.name === 'gbrain_add_link').length, 0);
 
+    assert.equal((await post({ ...request(concept), linkType: 'related_to' })).status, 400);
     data.writeMode('committed-but-failed');
-    const first = request(concept);
+    const first = { ...request(concept), linkType: 'mentions' };
     const paired = await Promise.all([post(first), post(first)]);
     assert.deepEqual(paired.map(response => response.status).sort(), [200, 409]);
     assert.equal((await paired.find(response => response.ok).json()).state, 'linked');
     assert.equal((await post(first)).status, 200);
+    assert.equal(fixture.calls.find(call => call.name === 'gbrain_add_link').arguments.link_type, 'mentions');
     assert.equal((await post(request(concept))).status, 409);
     assert.equal(fixture.calls.filter(call => call.name === 'gbrain_add_link').length, 1);
     assert.ok(!(await get('/api/orphans')).pages.some(row => row.slug === concept.slug));
@@ -1241,7 +1306,7 @@ if (process.argv.includes('--serve-orphans-fixture')) {
     data.edges.push(data.edge(uncertain, target));
     assert.equal((await post({ ...lost, checkOnly: true })).status, 502);
     const attempt = fixture.calls.filter(call => call.name === 'gbrain_add_link').at(-1).arguments;
-    data.edges.push(data.edge(uncertain, target, attempt.link_source));
+    data.edges.push(data.edge(uncertain, target, attempt.link_source, lost.linkType));
     assert.equal((await post({ ...lost, checkOnly: true })).status, 200);
     assert.equal(fixture.calls.filter(call => call.name === 'gbrain_add_link').length, 2);
   });

@@ -70,6 +70,10 @@ test('settings persistence, client leases, and model readback with no network li
   assert.deepEqual(cliCalls.slice(-3), [
     ['config', 'get', 'models.default'], ['config', 'set', 'models.default', sol], ['config', 'get', 'models.default'],
   ]);
+  for (const model of ['litellm:z-ai/glm-5.3-flashx', 'litellm:deepseek/deepseek-v4.1-flash', 'litellm:anthropic/claude-haiku-5.5']) {
+    assert.ok((await settings.modelSettings()).models.includes(model));
+    assert.deepEqual((await settings.saveModel(model)).body, { current: model });
+  }
   exact = false;
   assert.equal((await settings.saveModel(luna)).status, 502);
 

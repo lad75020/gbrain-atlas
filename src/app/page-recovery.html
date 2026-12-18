@@ -22,7 +22,8 @@
       }
     </span>
   </div>
-  <div role="status" [hidden]="!reviewStatus()">{{ reviewStatus() }}</div>
+  @if (reviewingTrash()) { <p role="status">Comparing Trash with project memories…</p> }
+  @if (reviewStatus()) { <p>{{ reviewStatus() }}</p> }
   @if (error()) { <p role="alert">{{ error() }}</p> }
   @if (filteredTrash().length) {
     <ul #trashRows class="trash-rows" id="trash-results">
@@ -77,9 +78,12 @@
 </ng-template>
 
 <dialog #panel aria-labelledby="page-recovery-title">
+  <atlas-toast-outlet [dialog]="panel" />
   <h2 id="page-recovery-title">Version History</h2>
   @if (historyError()) { <p role="alert">{{ historyError() }}</p> }
-  @if (historyBusy()) { <p role="status">Working…</p> }
+  @if (historyBusy()) {
+    <p role="status"><span class="spinner" aria-hidden="true"></span><span class="visually-hidden">Loading version history…</span></p>
+  }
   <p>{{ title() }}</p>
   @if (history(); as result) {
     @if (result.partial) { <p>Showing only the matching snapshots in the latest batch.</p> }

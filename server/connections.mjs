@@ -13,7 +13,8 @@ const incomplete = message => new Error(message);
 // transport abort listeners on its shared traversal signal.
 async function graphRead(call, name, args, signal) {
   signal?.throwIfAborted();
-  return call(name, args, { strict: true, signal: signal && AbortSignal.any([signal]) });
+  return call(name, args, { strict: true, allowBodyOmission: name === 'get_page' && args.body === 'none',
+    signal: signal && AbortSignal.any([signal]) });
 }
 
 export async function readExactPage(call, target, signal, extra = {}) {
@@ -28,7 +29,7 @@ export async function readExactPage(call, target, signal, extra = {}) {
 
 const hasContinuation = row => row?.truncated || row?.has_more || row?.next_cursor != null;
 
-export async function* readLinkWindows(call, name, args, signal) {
+export async function* readLinkWindows(call, name, args, signal, requireComplete = false) {
   const cursors = new Set();
   let cursor;
   do {
@@ -43,6 +44,9 @@ export async function* readLinkWindows(call, name, args, signal) {
     }
     const truncated = rows.notices?.some(notice => notice.code === 'listing_truncated') ||
       hasContinuation(rows.at(-1));
+    if (requireComplete && (rows.length > 100 || (!truncated && rows.length === 100) || (cursor && !rows.length))) {
+      throw incomplete('GBrain did not establish complete link coverage.');
+    }
     if (truncated && (typeof continuation !== 'string' || !continuation.trim() ||
         continuation !== continuation.trim() || /[\x00-\x1f\x7f]/.test(continuation) || cursors.has(continuation))) {
       throw incomplete('GBrain did not provide a usable link continuation.');
@@ -53,31 +57,44 @@ export async function* readLinkWindows(call, name, args, signal) {
   } while (cursor);
 }
 
-export async function readEdges(call, target, direction, signal, selectors = {}) {
+export async function* readEdgeRows(call, target, direction, signal, selectors = {}, requireComplete = false) {
   const outgoing = direction === 'outgoing';
   const name = outgoing ? 'get_links' : 'get_backlinks';
-  const edges = [];
-  const seen = new Set();
-  for await (const rows of readLinkWindows(call, name, { slug: target.slug, source_id: target.source_id, ...selectors }, signal)) {
+  for await (const rows of readLinkWindows(call, name, { slug: target.slug, source_id: target.source_id, ...selectors }, signal, requireComplete)) {
     for (const row of rows) {
       const from = endpoint(row, 'from'), to = endpoint(row, 'to');
       if (!graphIdentity(from) || !graphIdentity(to) ||
-          identity(outgoing ? from : to) !== identity(target) ||
-          typeof row.link_type !== 'string' || typeof row.link_source !== 'string') {
+          identity(outgoing ? from : to) !== identity(target)) {
         throw incomplete('GBrain returned an invalid or out-of-scope link.');
       }
-      const edge = { from, to, type: row.link_type, source: row.link_source };
-      const key = JSON.stringify(edge);
-      // Different extraction origins can legitimately produce the same projected edge.
-      if (seen.has(key)) continue;
-      seen.add(key);
-      edges.push(edge);
+      yield { edge: { from, to, type: row.link_type, source: row.link_source }, row };
     }
   }
-  return edges;
 }
 
-export async function traverse(call, target, { depth, direction, linkType, descendants, signal, onBatch }) {
+export async function readEdges(call, target, direction, signal, selectors = {}, includeRemoval = false) {
+  const edges = new Map();
+  for await (const { edge } of readEdgeRows(call, target, direction, signal, selectors)) {
+    if (typeof edge.type !== 'string' || (edge.source !== null && typeof edge.source !== 'string')) {
+      throw incomplete('GBrain returned an invalid or out-of-scope link.');
+    }
+    const key = JSON.stringify(edge);
+    if (!edges.has(key)) edges.set(key, includeRemoval && validRemoval(edge) ? { ...edge, removal: edge } : edge);
+  }
+  return [...edges.values()];
+}
+
+const exactSelector = value => typeof value === 'string' && value.length <= 128 &&
+  value.length > 0 && value.trim() === value && !/[\x00-\x1f\x7f]/.test(value);
+
+export function validRemoval(edge) {
+  return graphIdentity(edge?.from ?? {}) && graphIdentity(edge?.to ?? {}) &&
+    edge.from.source_id === edge.to.source_id && identity(edge.from) !== identity(edge.to) &&
+    // Managed GBrain lowercases the destination before applying its selector.
+    edge.to.slug === edge.to.slug.toLowerCase() && exactSelector(edge.type) && exactSelector(edge.source);
+}
+
+export async function traverse(call, target, { depth, direction, linkType, descendants, signal, onBatch, removal = false }) {
   const metadata = { body: 'none' };
   const root = await readExactPage(call, target, signal, metadata);
   if (descendants && root.type !== 'project') throw incomplete('Descendants require a project page.');
@@ -94,7 +111,7 @@ export async function traverse(call, target, { depth, direction, linkType, desce
     while (batch.length < 6 && cursor < queue.length && queue[cursor].depth === level) batch.push(queue[cursor++]);
     const reads = batch.flatMap(current => directions.filter(side => !descendants || side !== 'incoming' ||
       pageTypes.get(identity(current)) === 'project').map(side => ({ current, side })));
-    const windows = await mapLimited(reads, 6, ({ current, side }) => readEdges(call, current, side, signal));
+    const windows = await mapLimited(reads, 6, ({ current, side }) => readEdges(call, current, side, signal, {}, removal));
     const candidates = [];
     const metadataReads = new Map();
     for (const [index, { current, side }] of reads.entries()) {
@@ -120,12 +137,21 @@ export async function traverse(call, target, { depth, direction, linkType, desce
       pageTypes.set(key, (await readExactPage(call, next, signal, metadata)).type);
     });
     const start = nodes.length;
+    const selectedHops = new Map();
     for (const { next, key, edge, side, requiresAssociation } of candidates) {
-      if (visited.has(key) || (requiresAssociation && !['conversation', 'concept'].includes(pageTypes.get(key)))) continue;
-      const node = { ...next, depth: level + 1, via: side, type: edge.type, source: edge.source };
-      visited.add(key);
-      queue.push(node);
-      nodes.push(node);
+      if (requiresAssociation && !['conversation', 'concept'].includes(pageTypes.get(key))) continue;
+      const hop = JSON.stringify([edge.from, edge.to]);
+      const firstVisit = !visited.has(key);
+      // Keep the traversal's chosen hop, while letting the inspector reach
+      // any sibling type or provenance on that same directed hop.
+      if (!firstVisit && !(removal && selectedHops.get(key) === hop)) continue;
+      nodes.push({ ...next, depth: level + 1, via: side, type: edge.type, source: edge.source,
+        ...(edge.removal && { removal: edge.removal }) });
+      if (firstVisit) {
+        selectedHops.set(key, hop);
+        visited.add(key);
+        queue.push(nodes.at(-1));
+      }
     }
     if (nodes.length > start) onBatch?.(nodes.slice(start));
   }

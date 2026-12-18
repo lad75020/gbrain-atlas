@@ -1,4 +1,5 @@
 <dialog #dialog aria-labelledby="authoring-heading" (close)="closeReview()">
+  <atlas-toast-outlet [dialog]="dialog" />
   <header>
     <h2 id="authoring-heading">GBrain authoring and review</h2>
     <button class="close-icon" type="button" aria-label="Close" title="Close" (click)="dialog.close()">
@@ -33,7 +34,6 @@
         Run contradiction check
       </button>
       <div role="status" aria-atomic="true" class="evidence-status">
-        @if (checkMessage()) { <p>{{ checkMessage() }}</p> }
         @if (!locallyWritable || (check && !check.available)) {
           <p>Running checks requires local Atlas with trusted GBrain HTTP and a configured CLI.</p>
         }
@@ -41,7 +41,7 @@
           @case ('running') { <p>Contradiction check running…</p> }
           @case ('failed') { <p>The check failed or exceeded its time limit.</p> }
           @case ('unverified') { <p>The check ended. Atlas could not verify a new stored report.</p> }
-          @case ('verified') { <p>Atlas verified the check’s report in GBrain. Review stored findings to see visible results.</p> }
+          @case ('verified') { <p>Latest verified report · {{ check?.finishedAt | date:'MMM d, y, HH:mm':'UTC' }} UTC</p> }
           @default {
             @if (!check && locallyWritable) { <p>Contradiction check status is unavailable.</p> }
           }
@@ -54,7 +54,7 @@
         </select>
       </label>
       @let conflicts = evidenceMode() === 'conflicts';
-      <form (ngSubmit)="readEvidence()">
+      <form (ngSubmit)="readEvidence(true)">
         @if (conflicts) {
           <label>Source ID
             <input name="sourceId" required maxlength="64" spellcheck="false"
@@ -91,9 +91,6 @@
           @case ('unavailable') { {{ response?.message || 'Evidence is unavailable.' }} }
           @case ('empty') {
             {{ conflicts ? 'No conflicting values in the scanned evidence.' : 'No visible findings match these filters in the stored run.' }}
-          }
-          @case ('ready') {
-            {{ conflicts ? 'Conflicting values loaded.' : 'Stored findings loaded.' }}
           }
         }
         @if (response?.value?.truncated) { Some evidence was omitted or shortened. Results are incomplete. }
@@ -187,7 +184,7 @@
               }
               @let decision = decisions()[item.id];
               @if (decision) {
-                <p role="status">GBrain outcome · {{ decision.state }} {{ decision.message }}</p>
+                <p>Review state · {{ decision.state }} @if (!successfulOutcome(decision.state)) { {{ decision.message }} }</p>
                 @if (decision.receipt) { <pre>{{ decision.receipt | json }}</pre> }
               }
               @if (reviewable(item) && !decision) {
@@ -291,7 +288,9 @@
 
   @if (busy()) { <p role="status">Waiting for GBrain…</p> }
   @if (result(); as result) {
-    <p role="status"><strong>{{ result.state }}</strong> {{ result.message }}</p>
+    @if (!successfulOutcome(result.state) && mode() !== 'review') {
+      <p><strong>{{ result.state }}</strong> {{ result.message }}</p>
+    }
     @if (result.receipt && mode() !== 'review') {
       <details open><summary>GBrain receipt</summary><pre>{{ result.receipt | json }}</pre></details>
     }

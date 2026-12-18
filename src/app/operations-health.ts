@@ -1,3 +1,4 @@
+import { Toasts } from './toasts';
 import { DatePipe, KeyValuePipe } from '@angular/common';
 import { AtlasError } from './atlas-socket';
 import { ChangeDetectionStrategy, Component, computed, DestroyRef, ElementRef, inject, input, signal, TemplateRef, viewChild } from '@angular/core';
@@ -94,6 +95,7 @@ const repairBlockedMessage = {
   },
 })
 export class OperationsHealth {
+  private readonly toasts = inject(Toasts);
   readonly actions = viewChild.required<TemplateRef<unknown>>('actions');
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly api = inject(BrainApi);
@@ -110,7 +112,6 @@ export class OperationsHealth {
   private readonly drain = signal<AtomDrainStatus | null>(null);
 
   private readonly autoSubmitting = signal(false);
-  readonly autoDrainError = signal('');
   readonly autoDrain = computed(() => this.drain()?.auto);
   readonly autoDrainDisabled = computed(() => this.autoSubmitting() || !this.autoDrain()?.available ||
     (!this.autoDrain()?.enabled && (this.repairBusy() ||
@@ -136,6 +137,7 @@ export class OperationsHealth {
   private readonly repair = signal<StalePageRepairStatus | null>(null);
   private readonly repairUnavailable = signal(false);
   private readonly repairRequest = signal<'idle' | 'posting' | 'checking'>('idle');
+  private requestedRepairAttempt?: number;
   private readonly uncertainAttempt = signal<number | null>(null);
   private readonly repairChecks = computed(() => {
     const pages = this.report()?.pages;
@@ -160,7 +162,6 @@ export class OperationsHealth {
     if (!status.configured) return 'Page repair is unavailable with the current Atlas configuration.';
     if (!this.repairBusy()) {
       if (this.drain()?.repairLock === 'extracting-links') return 'Wait for link extraction to finish before requesting repair.';
-      if (this.autoDrain()?.enabled) return 'Turn off automatic extraction to request repair.';
       if (this.drain()?.repairLock === 'submitting') return 'Waiting for atom extraction submission.';
       switch (this.drain()?.repairLock) {
         case 'repairing': return 'Page repair is in progress…';
@@ -176,13 +177,8 @@ export class OperationsHealth {
       case 'preflight': return 'Checking page repair warnings…';
       case 'running': return 'Hermes is reviewing page repair warnings…';
       case 'verifying': return 'Checking the remaining stale page count…';
-      case 'blocked': return repairBlockedMessage[status.reason];
-      case 'finished': {
-        const evidence = status.remaining === null ? 'The remaining stale page count is unverified.'
-          : status.remaining === 1 ? 'GBrain reported 1 stale page remaining after the attempt.'
-            : `GBrain reported ${status.remaining} stale pages remaining after the attempt.`;
-        return `${repairProcessMessage[status.process]} ${evidence}`;
-      }
+      case 'blocked':
+      case 'finished': return '';
       default:
         if (this.pending()) return 'Checking page repair warnings…';
         if (this.hasRepairWarnings()) return '';
@@ -246,14 +242,31 @@ export class OperationsHealth {
 
     this.api.stalePageRepairStatus().pipe(takeUntilDestroyed()).subscribe(status => {
       this.repairUnavailable.set(status === null);
-      if (status) this.repair.set(status);
+      if (status) this.updateRepair(status);
     });
+  }
+
+  private updateRepair(status: StalePageRepairStatus) {
+    this.repair.set(status);
+    if (status.attempt !== this.requestedRepairAttempt) return;
+    if (status.phase === 'blocked') {
+      this.requestedRepairAttempt = undefined;
+      this.toasts.error(repairBlockedMessage[status.reason]);
+    } else if (status.phase === 'finished') {
+      this.requestedRepairAttempt = undefined;
+      const evidence = status.remaining === null ? 'The remaining stale page count is unverified.'
+        : `GBrain reported ${status.remaining} stale ${status.remaining === 1 ? 'page' : 'pages'} remaining.`;
+      const message = `${repairProcessMessage[status.process]} ${evidence}`;
+      if (status.process === 'exited' && status.remaining !== null) this.toasts.success(message);
+      else this.toasts.error(message);
+    }
   }
 
   runStalePageRepair() {
     if (this.repairDisabled()) return;
     this.dismiss();
     const attempt = this.repair()?.attempt ?? 0;
+    this.requestedRepairAttempt = attempt + 1;
     this.repairRequest.set('posting');
     this.uncertainAttempt.set(null);
     const finish = (uncertain: boolean) => {
@@ -261,12 +274,17 @@ export class OperationsHealth {
       this.repairRequest.set('checking');
       this.api.readStalePageRepair().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
         next: status => {
-          this.repair.set(status);
+          this.updateRepair(status);
+          if (uncertain && status.attempt === attempt && this.requestedRepairAttempt === attempt + 1) {
+            this.requestedRepairAttempt = undefined;
+            this.toasts.error('Atlas could not verify that the repair request was received.');
+          }
           this.repairUnavailable.set(false);
           this.repairRequest.set('idle');
         },
         error: () => {
           this.repairUnavailable.set(true);
+          this.toasts.error('Atlas could not read the repair status.');
           this.repairRequest.set('idle');
         },
       });
@@ -281,18 +299,18 @@ export class OperationsHealth {
     if (this.autoDrainDisabled()) return;
     this.dismiss();
     this.autoSubmitting.set(true);
-    this.autoDrainError.set('');
-    const finish = (message = '') => {
-      this.autoDrainError.set(message);
-      this.autoSubmitting.set(false);
-    };
+
     this.api.setAutoAtomDrain(!this.autoDrain()?.enabled).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: auto => {
         this.drain.update(status => status ? { ...status, auto } : status);
-        finish();
+        this.autoSubmitting.set(false);
+        this.toasts.success(auto.enabled ? 'Automatic extraction enabled.' : 'Automatic extraction disabled.');
       },
-      error: (error: unknown) => finish(error instanceof AtlasError && typeof error.error?.error === 'string'
-        ? error.error.error : 'Atlas could not verify the automatic extraction setting.'),
+      error: (error: unknown) => {
+        this.autoSubmitting.set(false);
+        this.toasts.error(error instanceof AtlasError && typeof error.error?.error === 'string'
+          ? error.error.error : 'Atlas could not verify the automatic extraction setting.');
+      },
     });
   }
 

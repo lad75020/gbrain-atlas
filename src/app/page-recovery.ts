@@ -1,3 +1,5 @@
+import { ToastOutlet } from './toast-outlet';
+import { Toasts } from './toasts';
 import { DatePipe } from '@angular/common';
 import { afterRenderEffect, ChangeDetectionStrategy, Component, computed, DestroyRef, ElementRef, inject, output, signal, TemplateRef, untracked, viewChild } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -6,7 +8,8 @@ import { BrainApi } from './brain-api';
 import { PageTarget, TrashItem, PageHistory } from './models';
 
 @Component({
-  selector: 'app-page-recovery', imports: [DatePipe],
+  selector: 'app-page-recovery',
+  imports: [DatePipe, ToastOutlet],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './page-recovery.html',
   styles: [`
@@ -47,6 +50,7 @@ import { PageTarget, TrashItem, PageHistory } from './models';
   `],
 })
 export class PageRecovery {
+  private readonly toasts = inject(Toasts);
   private readonly panel = viewChild.required<ElementRef<HTMLDialogElement>>('panel');
   private readonly api = inject(BrainApi);
   private readonly destroyRef = inject(DestroyRef);
@@ -220,11 +224,12 @@ export class PageRecovery {
         this.refreshTrash(true);
       },
       error: response => {
+        const message = response.status === 409 ? 'This deletion changed or is no longer available. Reload Trash.' :
+          'Restore could not be confirmed. Reload Trash before retrying.';
         const needsRefresh = this.refreshAfterRestore;
         this.finishRestore();
         if (needsRefresh) this.loadTrash(0);
-        else this.error.set(response.status === 409 ? 'This deletion changed or is no longer available. Reload Trash.' :
-          'Restore could not be confirmed. Reload Trash before retrying.');
+        this.toasts.error(message, needsRefresh ? undefined : this.error);
       },
     });
   }
@@ -239,18 +244,19 @@ export class PageRecovery {
     if (this.reviewingTrash() || this.restoring()) return;
     this.clearTrashReview();
     this.reviewingTrash.set(true);
-    this.reviewStatus.set('Comparing Trash with project memories…');
     this.reviewRequest = this.api.reviewTrash().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: result => {
         this.projectMatches.set(new Map(result.matches.map(match => [this.deletionKey(match), match.projectTitle])));
         this.reviewComplete.set(true);
         const flagged = result.matches.length;
         const partial = result.comparisons < result.deleted * result.projects;
-        this.reviewStatus.set(`${flagged} ${flagged === 1 ? 'page' : 'pages'} flagged. ${result.checked} of ${result.deleted} eligible deleted pages checked against ${result.projects} eligible projects.${partial ? ' Some comparisons lacked compatible embeddings.' : ''}`);
+        const summary = `${flagged} ${flagged === 1 ? 'page' : 'pages'} flagged. ${result.checked} of ${result.deleted} eligible deleted pages checked against ${result.projects} eligible projects.`;
+        if (partial) this.toasts.error(`${summary} Some comparisons lacked compatible embeddings.`, this.reviewStatus);
+        else this.toasts.success(summary);
         this.reviewingTrash.set(false);
       },
       error: response => {
-        this.reviewStatus.set(response.status === 403 ? 'Double check requires the owner-local PostgreSQL connection.' :
+        this.toasts.error(response.status === 403 ? 'Double check requires the owner-local PostgreSQL connection.' :
           response.status === 409 ? 'A Trash review is already running.' : 'Double check could not finish. Try again.');
         this.reviewingTrash.set(false);
       },

@@ -1,3 +1,4 @@
+import { Toasts } from './toasts';
 import { ChangeDetectionStrategy, Component, computed, DestroyRef, inject, signal } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { finalize } from 'rxjs';
@@ -60,13 +61,14 @@ interface JobSnapshot {
   `,
 })
 export class JobManager {
+  private readonly toasts = inject(Toasts);
   private readonly socket = inject(AtlasSocket);
   private readonly destroyRef = inject(DestroyRef);
   readonly snapshot = toSignal(this.socket.subscribe<JobSnapshot | null>('jobs', null));
   readonly view = signal<'running' | 'recent'>('running');
   readonly jobs = computed(() => this.snapshot()?.[this.view()] ?? null);
   readonly cancelling = signal<number | null>(null);
-  readonly notice = signal('');
+  readonly cancellationError = signal('');
 
   displayStatus(status: string) { return status === 'active' ? 'Running' : status; }
 
@@ -74,14 +76,14 @@ export class JobManager {
     if (this.cancelling() !== null || !this.snapshot()?.canCancel || job.status !== 'active') return;
     if (!window.confirm(`Cancel ${job.name} (#${job.id})? GBrain may also cancel child jobs. Work already completed is not undone.`)) return;
     this.cancelling.set(job.id);
-    this.notice.set(`Requesting cancellation of job #${job.id}…`);
+    this.cancellationError.set('');
     this.socket.call<{ state: 'cancelled' }>('jobs.cancel', undefined, { id: job.id }, 16_000).pipe(
       takeUntilDestroyed(this.destroyRef), finalize(() => this.cancelling.set(null)),
     ).subscribe({
-      next: () => this.notice.set(`GBrain marked job #${job.id} cancelled.`),
-      error: (error: AtlasError) => this.notice.set(error.status === 403 ? 'Cancellation is not available on this connection.' :
+      next: () => this.toasts.success(`GBrain marked job #${job.id} cancelled.`),
+      error: (error: AtlasError) => this.toasts.error(error.status === 403 ? 'Cancellation is not available on this connection.' :
         error.status === 409 ? 'Job is no longer running, or another cancellation is in progress.' :
-        `Cancellation of job #${job.id} could not be confirmed. Check its current status before trying again.`),
+        `Cancellation of job #${job.id} could not be confirmed. Check its current status before trying again.`, error.status === 403 || error.status === 409 ? undefined : this.cancellationError),
     });
   }
 }
