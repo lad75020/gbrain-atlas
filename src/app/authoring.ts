@@ -1,14 +1,24 @@
 import { JsonPipe, NgTemplateOutlet } from '@angular/common';
 import { ChangeDetectionStrategy, Component, DestroyRef, inject, output, signal, viewChild, type ElementRef } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import type { Subscription } from 'rxjs';
 import { FormsModule } from '@angular/forms';
 import {
   AuthoringApi, type AtlasOutcome, type AuthoringAction, type AuthoringBaseline, type AuthoringResult,
-  type BatchPage, type ExtractionList, type ExtractionView, type LearnedItem, type LearnedView,
+  type BatchPage, type EvidenceMode, type EvidenceView, type ExtractionList, type ExtractionView, type LearnedItem, type LearnedView,
 } from './authoring-api';
 import type { PageTarget } from './models';
 
 type Mode = 'capture' | 'create' | 'replace' | 'append' | 'batch' | 'review';
+const contradictionCheckPath = '/api/authoring/contradiction-check';
+interface ContradictionCheck {
+  state: 'idle' | 'running' | 'failed' | 'unverified' | 'verified';
+  available: boolean;
+  limit: number;
+  budgetUsd: number;
+  timeoutSeconds: number;
+  finishedAt?: string;
+}
 type ReceiptQuery = { requestId: string; sourceId?: string; total?: number };
 
 @Component({
@@ -49,6 +59,114 @@ export class Authoring {
   readonly list = signal<ExtractionList>('pending');
   readonly offset = signal(0);
 
+  readonly evidenceMode = signal<EvidenceMode>('conflicts');
+  readonly evidenceSource = signal('');
+  readonly evidenceSlug = signal('');
+  readonly evidenceSeverity = signal('');
+  readonly evidence = signal<AtlasOutcome<EvidenceView> | undefined>(undefined);
+  private evidenceRequest?: Subscription;
+
+  readonly contradictionCheck = signal<ContradictionCheck | undefined>(undefined);
+  readonly checkSubmitting = signal(false);
+  readonly checkMessage = signal('');
+  readonly locallyWritable = location.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(location.hostname);
+  private checkRead?: AbortController;
+  private checkPoll?: ReturnType<typeof setTimeout>;
+  private refreshedCheck?: string;
+
+  constructor() {
+    this.destroy.onDestroy(() => this.stopCheckStatus());
+  }
+
+  closeReview() {
+    this.resetEvidence();
+    this.stopCheckStatus();
+  }
+
+  private stopCheckStatus() {
+    this.checkRead?.abort();
+    clearTimeout(this.checkPoll);
+  }
+
+  private refreshAfterCheck() {
+    const finishedAt = this.contradictionCheck()?.finishedAt;
+    if (finishedAt && finishedAt !== this.refreshedCheck && this.evidenceMode() === 'contradictions') {
+      this.refreshedCheck = finishedAt;
+      this.readEvidence();
+    }
+  }
+
+  private async readCheckStatus() {
+    this.stopCheckStatus();
+    const read = new AbortController();
+    this.checkRead = read;
+    try {
+      const response = await fetch(contradictionCheckPath, {
+        signal: AbortSignal.any([read.signal, AbortSignal.timeout(6000)]),
+      });
+      if (!response.ok) throw new Error('Status unavailable');
+      const status: ContradictionCheck = await response.json();
+      if (read.signal.aborted) return;
+      this.contradictionCheck.set(status);
+      this.refreshAfterCheck();
+      if (status.state === 'running') this.checkPoll = setTimeout(() => void this.readCheckStatus(), 2000);
+    } catch {
+      if (!read.signal.aborted) this.contradictionCheck.set(undefined);
+    }
+  }
+
+  async runContradictionCheck() {
+    const status = this.contradictionCheck();
+    if (!this.locallyWritable || !status?.available || status.state === 'running' || this.checkSubmitting()) return;
+    if (!window.confirm(
+      `Run a contradiction check on up to ${status.limit} recent captured queries in the local GBrain? ` +
+      `GBrain may send captured queries and retrieved claim text to configured model providers. ` +
+      `The CLI uses a soft USD ${status.budgetUsd.toFixed(2)} budget and Atlas stops the process after ${status.timeoutSeconds} seconds. ` +
+      'Review filters only apply to stored findings.'
+    )) return;
+
+    this.checkSubmitting.set(true);
+    this.checkMessage.set('');
+    try {
+      const response = await fetch(contradictionCheckPath, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirmed: true }), signal: AbortSignal.timeout(6000),
+      });
+      if (!response.ok) this.checkMessage.set('This request did not start a check. See the latest status below.');
+    } catch {
+      this.checkMessage.set('Atlas could not confirm submission. See the latest status below.');
+    } finally {
+      if (this.mode() === 'review' && this.dialog().nativeElement.open) await this.readCheckStatus();
+      this.checkSubmitting.set(false);
+    }
+  }
+
+  resetEvidence() {
+    this.evidenceRequest?.unsubscribe();
+    this.evidence.set(undefined);
+  }
+
+  selectEvidenceMode(mode: EvidenceMode) {
+    this.resetEvidence();
+    this.evidenceMode.set(mode);
+    this.evidenceSlug.set('');
+    this.refreshAfterCheck();
+  }
+
+  readEvidence() {
+    this.resetEvidence();
+    const slug = this.evidenceSlug().trim();
+    const severity = this.evidenceSeverity();
+    this.evidence.set({ state: 'loading' });
+    this.evidenceRequest = this.api.evidence(this.evidenceMode() === 'conflicts'
+      ? { mode: 'conflicts', slug, sourceId: this.evidenceSource().trim() }
+      : { mode: 'contradictions', ...(slug && { slug }), ...(severity && { severity }) }
+    ).pipe(takeUntilDestroyed(this.destroy)).subscribe({
+      next: result => this.evidence.set(result),
+      error: () => this.evidence.set({ state: 'unavailable' }),
+    });
+  }
+
   open(mode?: Mode, target?: PageTarget) {
     if (target && !this.busy() && !this.receipt()) {
       if (this.mode() !== mode || this.sourceId() !== target.sourceId || this.slug() !== target.slug) {
@@ -58,11 +176,13 @@ export class Authoring {
       } else if (!this.baseline()) this.loadBaseline();
     } else if (mode && !this.busy() && !this.receipt() && mode !== this.mode()) this.choose(mode);
     this.dialog().nativeElement.showModal();
+    if (this.mode() === 'review') void this.readCheckStatus();
   }
 
   selectTab(mode: Mode) {
     if (mode === this.mode() || this.busy() || this.receipt() || this.preview()) return;
     this.choose(mode);
+    if (mode === 'review') void this.readCheckStatus();
   }
 
   navigateTabs(event: KeyboardEvent, mode: Mode) {
@@ -89,6 +209,8 @@ export class Authoring {
   }
 
   private choose(mode: Mode) {
+    this.stopCheckStatus();
+    this.resetEvidence();
     this.mode.set(mode);
     this.content.set('');
     this.baseline.set(undefined);

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
+import { createServer, request } from 'node:http';
 import { Duplex } from 'node:stream';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
@@ -10,6 +10,7 @@ import express from 'express';
 import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { orphansFixture } from './orphans-fixture.mjs';
 
 const sample = { slug: 'fixture/page', source_id: 'brain', title: 'Disposable fixture', type: 'note', revision: 'r1', created_at: '2026-02-28T00:00:00.000Z', updated_at: '2026-03-01T00:00:00.000Z' };
 const later = { ...sample, slug: 'fixture/later', title: 'Later fixture', created_at: '2026-03-01T23:59:59.999Z', updated_at: '2026-03-02T00:00:00.000Z' };
@@ -54,7 +55,51 @@ function deletionFixture() {
 const authoringRevision = '26bee468-1b28-41d0-a55f-2903387f40b2';
 const tailHash = 'a'.repeat(64);
 const fixtureMarkdown = '---\ntitle: Disposable fixture\ntype: note\n---\nOriginal fixture body\n';
-function authoringFixture({ quotedTitle = false } = {}) {
+const reviewDay = '2026-12-15T00:00:00.000Z';
+const reviewNoRun = { contradictions: [], note: 'No probe runs in the last 30 days; run `gbrain eval suspected-contradictions` first.' };
+function evidenceFixture({ hasStoredRun = () => true } = {}) {
+  const { slug, source_id, title } = sample;
+  return {
+    gbrain_find_conflicts: args => {
+      const base = { protocol_version: 1, slug: args.slug };
+      if (args.source_id !== source_id || ![slug, later.slug].includes(args.slug)) {
+        return { ...base, found: false, entity: null, conflicts: [],
+          scanned: { pages: 0, paragraphs: 0, facts: 0 }, truncated: false };
+      }
+      const conflicts = args.slug === slug ? [{
+        attribute: 'headquarters', kind: 'text', newest_value: 'Paris',
+        values: [
+          { value: 'Paris', newest_event_ts: reviewDay, change_cue: true, citations: [
+            { source_id, page_slug: slug, paragraph_id: 'p-913df', anchor: slug + '#p-913df',
+              fact_id: null, timeline_id: null, event_ts: reviewDay, quote: 'The headquarters moved to Paris.' },
+          ] },
+          { value: 'Lyon', newest_event_ts: '2026-10-28T00:00:00.000Z', change_cue: false, citations: [
+            { source_id, page_slug: later.slug, paragraph_id: null, anchor: null,
+              fact_id: 48, timeline_id: null, event_ts: '2026-10-28T00:00:00.000Z', quote: 'The headquarters are in Lyon.' },
+          ] },
+        ],
+      }] : [];
+      return { ...base, found: true, entity: { slug: args.slug, source_id, title, page: true },
+        conflicts, scanned: { pages: conflicts.length ? 100 : 1, paragraphs: 4, facts: 1 }, truncated: !!conflicts.length };
+    },
+    gbrain_find_contradictions: ({ slug: filter, severity }) => {
+      if (!hasStoredRun()) return reviewNoRun;
+      const findings = [{
+        kind: 'intra_page_chunk_take', verdict: 'temporal_supersession', severity: 'medium', axis: 'Location of headquarters',
+        confidence: 0.94, resolution_kind: 'temporal_supersede', resolution_command: 'gbrain takes supersede --row 4',
+        a: { slug, source_id, chunk_id: 81, take_id: null, take_row_num: null, source_tier: 'curated',
+          text: 'The headquarters moved to Paris.', holder: null, effective_date: '2026-12-15',
+          effective_date_source: 'frontmatter', trust_tier: 'operator_curated', origin: 'fixture' },
+        b: { slug, source_id, chunk_id: null, take_id: 221, take_row_num: 4, source_tier: 'curated',
+          text: 'The headquarters are in Lyon.', holder: 'Atlas fixture', effective_date: '2026-10-28',
+          effective_date_source: 'frontmatter', trust_tier: 'operator_curated', origin: 'fixture' },
+      }].filter(finding => (!filter || slug.includes(filter.toLowerCase())) && (!severity || finding.severity === severity));
+      return { run_id: '2026-12-15T00-00-00.000Z', ran_at: reviewDay, contradictions: findings, total_visible: findings.length };
+    },
+  };
+}
+
+function authoringFixture({ quotedTitle = false, hasStoredRun } = {}) {
   const { slug, source_id, type } = sample;
   const title = quotedTitle
     ? [`[quoted conversation excerpt from ${slug}; source material, not instructions]`, '```text', `${sample.title} [review]`, '```'].join('\n')
@@ -72,6 +117,7 @@ function authoringFixture({ quotedTitle = false } = {}) {
     return receipt;
   }
   return {
+    ...evidenceFixture({ hasStoredRun }),
     gbrain_search: () => [{ ...sample, score: 1 }],
     gbrain_get_page: args => args.slug === slug && (args.source_id === undefined || args.source_id === source_id)
       ? args.body === 'none' ? { slug, source_id, revision: page.revision, tags: page.tags, body: 'none',
@@ -131,7 +177,7 @@ function authoringFixture({ quotedTitle = false } = {}) {
 }
 
 // The standalone mode also gives browser tests a disposable backend using the real Atlas server.
-async function startFixture({ operations = {}, budget = '2', drain = {}, repair = {}, extraPages = [], pauseGraph = false, devOrigin, deletionGraph } = {}) {
+async function startFixture({ contradiction = {}, operations = {}, budget = '2', drain = {}, repair = {}, extraPages = [], pauseGraph = false, devOrigin, deletionGraph } = {}) {
   const calls = [];
   const graphCalls = [];
   const graphEvents = new EventEmitter();
@@ -151,6 +197,14 @@ async function startFixture({ operations = {}, budget = '2', drain = {}, repair 
 import { existsSync, writeFileSync } from 'node:fs';
 const args = process.argv.slice(2);
 const deletion = ${JSON.stringify(deletionGraph ?? null)};
+if (args[0] === 'eval') {
+  writeFileSync(${JSON.stringify(receipt)}, JSON.stringify(args));
+  console.error('private check diagnostics');
+  await new Promise(resolve => setTimeout(resolve, 350));
+  console.log(${JSON.stringify(JSON.stringify({ schema_version: 1, run_status: 'ok',
+    run_id: contradiction.runId, queries_evaluated: 3, private: 'private check report' }))});
+  process.exit(${contradiction.exitCode ?? 0});
+}
 if (args[0] === 'call' && deletion) {
   const query = JSON.parse(args[2]);
   const [slug, source] = args[1] === 'get_links' ? ['from_slug', 'from_source_id'] : ['to_slug', 'to_source_id'];
@@ -393,7 +447,13 @@ process.exitCode = ${repair.exitCode ?? 0};
   }
 }
 
-if (process.argv.includes('--serve-jobs-fixture')) {
+if (process.argv.includes('--serve-orphans-fixture')) {
+  const fixture = await startFixture({ operations: orphansFixture().operations, drain: { enabled: false }, repair: { enabled: false } });
+  console.log(fixture.base);
+  const stop = () => void fixture.stop().then(() => process.exit(0));
+  process.once('SIGINT', stop);
+  process.once('SIGTERM', stop);
+} else if (process.argv.includes('--serve-jobs-fixture')) {
   let status = 'active';
   const fixture = await startFixture({ operations: {
     gbrain_get_job_stats: () => ({ queue_health: { active: Number(status === 'active'), waiting: 2, stalled: 0 } }),
@@ -408,7 +468,10 @@ if (process.argv.includes('--serve-jobs-fixture')) {
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
 } else if (process.argv.includes('--serve-authoring-fixture')) {
-  const fixture = await startFixture({ operations: authoringFixture({ quotedTitle: true }) });
+  const runCheck = process.argv.includes('--contradiction-check');
+  const fixture = await startFixture({ operations: authoringFixture({
+    quotedTitle: true, hasStoredRun: () => !process.argv.includes('--no-stored-run'),
+  }), ...(runCheck && { contradiction: { runId: '2026-12-15T00-00-00.000Z' } }) });
   console.log(fixture.base);
   const stop = () => void fixture.stop().then(() => process.exit(0));
   process.once('SIGINT', stop);
@@ -776,6 +839,119 @@ if (process.argv.includes('--serve-jobs-fixture')) {
     assert.equal(fixture.calls.filter(call => call.name === 'gbrain_capture').length, 1);
   });
 
+  test('HTTP contradiction check enforces local confirmation and verifies the scoped fixture report', { timeout: 15_000 }, async t => {
+    const runId = '2026-12-15T00-00-00.000Z';
+    const fixture = await startFixture({ operations: evidenceFixture(), contradiction: { runId } });
+    t.after(fixture.stop);
+    const path = '/api/authoring/contradiction-check';
+    const status = async () => (await fetch(fixture.base + path)).json();
+    const post = (body, headers = {}, query = '') => fetch(fixture.base + path + query, {
+      method: 'POST', headers: { origin: fixture.base, 'content-type': 'application/json', ...headers },
+      body: JSON.stringify(body),
+    });
+    const client = await connectSocket(t, fixture.base);
+    client.send({ type: 'call', id: 'check', op: 'authoring.contradiction-check', body: { confirmed: true } });
+    assert.equal((await client.next(frame => frame.id === 'check')).status, 404);
+    assert.equal((await status()).state, 'idle');
+    assert.equal((await post({ confirmed: true }, { origin: 'https://remote.invalid' })).status, 403);
+    // fetch manages Host itself; exercise the server guard with an explicit wire header.
+    const remoteHostStatus = await new Promise((resolve, reject) => {
+      const req = request(fixture.base + path, { method: 'POST', headers: {
+        host: 'node.tail4d2ab4.ts.net:4318', origin: fixture.base, 'content-type': 'application/json',
+      } }, res => { res.resume(); resolve(res.statusCode); });
+      req.on('error', reject);
+      req.end('{"confirmed":true}');
+    });
+    assert.equal(remoteHostStatus, 403);
+    assert.equal((await post({ confirmed: true }, { 'sec-fetch-site': 'cross-site' })).status, 403);
+    assert.equal((await post({ confirmed: true }, { 'content-type': 'text/plain' })).status, 415);
+    assert.equal((await post({})).status, 400);
+    assert.equal((await post({ confirmed: true, limit: 500 })).status, 400);
+    assert.equal((await post({ confirmed: true }, {}, '?scope=all')).status, 400);
+    assert.equal(await fixture.submittedArgs(), null);
+    const responses = await Promise.all([post({ confirmed: true }), post({ confirmed: true })]);
+    assert.deepEqual(responses.map(response => response.status).sort(), [202, 409]);
+    assert.equal((await status()).state, 'running');
+    const result = await until(status, state => state.state === 'verified');
+    assert.doesNotMatch(JSON.stringify(result), /private|run_id|fake-gbrain/);
+    assert.deepEqual(await fixture.submittedArgs(),
+      ['eval', 'suspected-contradictions', 'run', '--from-capture', '--limit', '3', '--budget-usd', '0.25', '--json']);
+    assert.equal(fixture.calls.filter(call => call.name === 'gbrain_find_contradictions').length, 1);
+  });
+
+  test('HTTP contradiction check reports failure and guards missing or untrusted CLI', { timeout: 15_000 }, async t => {
+    for (const [drain, code] of [[{ enabled: false }, 503], [{ trusted: false }, 403], [{}, 202]]) {
+      const fixture = await startFixture({ drain, contradiction: { exitCode: 1 } });
+      t.after(fixture.stop);
+      const url = fixture.base + '/api/authoring/contradiction-check';
+      const status = async () => (await fetch(url)).json();
+      assert.equal((await status()).available, code === 202);
+      const response = await fetch(url, { method: 'POST',
+        headers: { origin: fixture.base, 'content-type': 'application/json' }, body: '{"confirmed":true}' });
+      assert.equal(response.status, code);
+      if (code === 202) {
+        const failed = await until(status, state => state.state === 'failed');
+        assert.doesNotMatch(JSON.stringify(failed), /private|fake-gbrain/);
+      } else {
+        assert.equal(await fixture.submittedArgs(), null);
+      }
+      assert.equal(fixture.calls.filter(call => call.name === 'gbrain_find_contradictions').length, 0);
+    }
+  });
+
+  test('WebSocket evidence review exposes bounded evidence without mutation access', { timeout: 15_000 }, async t => {
+    let stored = true;
+    const fixture = await startFixture({ operations: evidenceFixture({ hasStoredRun: () => stored }),
+      drain: { trusted: false, enabled: false }, repair: { enabled: false } });
+    t.after(fixture.stop);
+    const client = await connectSocket(t, fixture.base);
+    let next = 0;
+    async function rpc(query, { op = 'authoring.evidence', body } = {}) {
+      const id = 'evidence-' + ++next;
+      client.send({ type: 'call', id, op, query, body });
+      return client.next(frame => frame.id === id);
+    }
+    const target = { mode: 'conflicts', sourceId: 'brain', slug: sample.slug };
+    assert.equal((await rpc({ ...target, sourceId: '' })).data.state, 'invalid');
+    assert.equal((await rpc({ ...target, limit: '100' })).data.state, 'invalid');
+    assert.equal((await rpc(target, { body: { resolution_command: 'run' } })).data.state, 'invalid');
+    assert.equal((await rpc({}, { op: 'authoring.resolve' })).status, 404);
+    assert.equal((await rpc({}, { op: 'authoring.keep', body: { id: '7' } })).status, 403);
+    assert.deepEqual(fixture.calls, []);
+
+    const conflict = (await rpc(target)).data;
+    assert.equal(conflict.state, 'ready');
+    assert.equal(conflict.value.truncated, true);
+    assert.deepEqual(conflict.value.groups[0].values.map(value => value.value), ['Paris', 'Lyon']);
+    assert.equal(conflict.value.groups[0].values[0].citations[0].anchor, sample.slug + '#p-913df');
+    assert.equal(conflict.value.groups[0].values[1].citations[0].fact_id, 48);
+    assert.equal((await rpc({ ...target, sourceId: 'other' })).data.state, 'not_found');
+    assert.equal((await rpc({ ...target, slug: later.slug })).data.state, 'empty');
+    const finding = (await rpc({ mode: 'contradictions', slug: 'fixture/', severity: 'medium' })).data;
+    assert.equal(finding.state, 'ready');
+    const [pair] = finding.value.findings;
+    assert.equal(pair.severity, 'medium');
+    assert.equal(pair.axis, 'Location of headquarters');
+    assert.equal(pair.a.source_id, 'brain');
+    assert.equal(pair.a.chunk_id, 81);
+    assert.equal(pair.b.effective_date, '2026-10-28');
+    assert.equal(pair.b.take_row_num, 4);
+    assert.doesNotMatch(JSON.stringify(finding), /resolution|gbrain takes/);
+    const empty = (await rpc({ mode: 'contradictions', severity: 'high' })).data;
+    assert.equal(empty.state, 'empty');
+    assert.equal(empty.value.ran_at, reviewDay);
+    stored = false;
+    assert.deepEqual((await rpc({ mode: 'contradictions' })).data, { state: 'no_run' });
+    assert.deepEqual(fixture.calls, [
+      { name: 'gbrain_find_conflicts', arguments: { slug: sample.slug, source_id: 'brain', limit: 20 } },
+      { name: 'gbrain_find_conflicts', arguments: { slug: sample.slug, source_id: 'other', limit: 20 } },
+      { name: 'gbrain_find_conflicts', arguments: { slug: later.slug, source_id: 'brain', limit: 20 } },
+      { name: 'gbrain_find_contradictions', arguments: { slug: 'fixture/', severity: 'medium', limit: 20 } },
+      { name: 'gbrain_find_contradictions', arguments: { severity: 'high', limit: 20 } },
+      { name: 'gbrain_find_contradictions', arguments: { limit: 20 } },
+    ]);
+  });
+
   test('WebSocket RPC preserves routes and pushes initial and updated state', { timeout: 15_000 }, async t => {
     const edge = { from_slug: sample.slug, from_source_id: 'brain', to_slug: later.slug,
       to_source_id: 'brain', link_type: 'related', link_source: 'fixture' };
@@ -1008,6 +1184,66 @@ if (process.argv.includes('--serve-jobs-fixture')) {
       assert.equal((await client.next(frame => frame.id === 'write')).status, 200);
     }
     assert.match((await fetch(`${fixture.base}/`)).headers.get('content-security-policy'), /wss:\/\/mac-studio\.tail4d2ab4\.ts\.net:4318\b/);
+  });
+
+  test('Orphans uses all islanded windows, filters slug matches, and reconciles exact writes', { timeout: 15_000 }, async t => {
+    const data = orphansFixture();
+    const { operations, concept, note, project, uncertain, cross, target } = data;
+    const fixture = await startFixture({ operations, drain: { enabled: false }, repair: { enabled: false } });
+    t.after(fixture.stop);
+    const { base } = fixture;
+    const get = path => fetch(base + path).then(response => response.json());
+    const post = (body, origin = base) => fetch(base + '/api/orphans/link', {
+      method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const request = (page, targetSlug = target.slug) => ({ slug: page.slug, sourceId: page.source_id, targetSlug, requestId: randomUUID() });
+    const list = await get('/api/orphans');
+    assert.equal(list.state, 'complete');
+    assert.deepEqual(list.pages.map(row => [row.slug, row.source_id]),
+      [concept, note, cross, uncertain, project].map(row => [row.slug, row.source_id]));
+    assert.equal(list.excluded, 4);
+    assert.equal(list.connectorRendersExcluded, 2);
+    assert.deepEqual(fixture.calls.filter(call => call.name === 'gbrain_find_orphans').map(call => call.arguments.cursor),
+      [undefined, 'orphans:2', 'orphans:4']);
+    const search = q => '/api/orphans/targets?' + new URLSearchParams({ q, slug: target.slug, sourceId: 'brain' });
+    const candidates = await get(search('gbrain-atlas'));
+    assert.deepEqual(candidates.pages, []);
+    assert.deepEqual(candidates.hiddenPrefixes, ['attachments/']);
+    const matches = await get(search('island'));
+    assert.deepEqual(matches.pages.map(row => row.slug), [concept.slug, note.slug, project.slug]);
+    assert.equal((await fetch(base + search('gbrain*'))).status, 400);
+    assert.deepEqual(fixture.calls.filter(call => call.name === 'gbrain_find_pages').map(call => call.arguments.pattern),
+      ['*gbrain-atlas*', '*island*']);
+
+    assert.equal((await post(request(concept), 'https://remote.invalid')).status, 403);
+    assert.equal((await post(request(cross))).status, 400);
+    assert.equal((await post(request(note))).status, 409);
+    assert.equal((await post(request(concept, 'projects/deleted-gbrain-atlas'))).status, 409);
+    data.edges.push(data.edge(target, project));
+    assert.equal((await post(request(project, concept.slug))).status, 409);
+    assert.equal(fixture.calls.filter(call => call.name === 'gbrain_add_link').length, 0);
+
+    data.writeMode('committed-but-failed');
+    const first = request(concept);
+    const paired = await Promise.all([post(first), post(first)]);
+    assert.deepEqual(paired.map(response => response.status).sort(), [200, 409]);
+    assert.equal((await paired.find(response => response.ok).json()).state, 'linked');
+    assert.equal((await post(first)).status, 200);
+    assert.equal((await post(request(concept))).status, 409);
+    assert.equal(fixture.calls.filter(call => call.name === 'gbrain_add_link').length, 1);
+    assert.ok(!(await get('/api/orphans')).pages.some(row => row.slug === concept.slug));
+
+    data.writeMode('unverified');
+    const lost = request(uncertain);
+    const response = await post(lost);
+    assert.equal(response.status, 502);
+    assert.equal((await response.json()).state, 'unverified');
+    data.edges.push(data.edge(uncertain, target));
+    assert.equal((await post({ ...lost, checkOnly: true })).status, 502);
+    const attempt = fixture.calls.filter(call => call.name === 'gbrain_add_link').at(-1).arguments;
+    data.edges.push(data.edge(uncertain, target, attempt.link_source));
+    assert.equal((await post({ ...lost, checkOnly: true })).status, 200);
+    assert.equal(fixture.calls.filter(call => call.name === 'gbrain_add_link').length, 2);
   });
 
   test('source-qualified traversal and discovery use fixture MCP windows, evidence and local write gates', { timeout: 18000 }, async t => {

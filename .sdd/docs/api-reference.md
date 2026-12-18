@@ -23,6 +23,9 @@ These are the current local compatibility routes and browser operations. All pat
 | GET `/page/connections/stream` | `page.connections.stream` | Same input. Emits `progress null`, `batch {nodes}`, `done {count}`. SSE reports validation or upstream failure as `failed {error}`; WS reports result status 400, 502 or 504. |
 | GET `/search` | `search` | Nonblank `q` through 200 characters. `mode=basic` returns `{results}`; `mode=semantic` returns `{results,degraded}` after page-only filtering. Both request up to 50. |
 | GET `/search/literal/stream` | `search.literal.stream` | Nonblank `q` through 500 characters. Emits `progress` with coverage, `batch {results}` and `done` with final coverage, including incomplete scan reasons. |
+| GET `/orphans` | `orphans.list` | Uses the selected transport. Walks validated GBrain `find_orphans` cursors in `islanded` mode, then sorts accumulated pages by type, slug and source ID. Returns `{state,message,pages,total,excluded,connectorRendersExcluded,writable}`. Coverage is `complete`, `partial` or `unavailable`. |
+| GET `/orphans/targets` | `orphans.targets` | Exact origin `slug,sourceId` and literal substring `q` of up to 100 characters. Uses selected-transport `find_pages` with a slug substring glob in source `brain`. Returns `{state,pages,hiddenPrefixes}` after filtering by slug, liveness and source. |
+| POST `/orphans/link` | HTTP only | H+T and local origin. JSON `{slug,sourceId,targetSlug,requestId,checkOnly?}` up to 2 KiB. Requires exact live and unambiguous endpoints in source `brain` and rechecks both directions before submitting one untyped outgoing edge. Returns `linked` after exact provenance readback, `stale` or `busy` on 409, or `unverified` on uncertain delivery. Reuse the same tuple with `checkOnly:true` for readback without another submission. |
 | GET `/page/history` | `page.history` | H. Exact `slug,sourceId`; returns `{partial,versions}`, limited to the exact page ID. |
 | GET `/page/markdown` | `page.markdown` | H. Exact `slug,sourceId,revision`; returns `{content}` or 409. |
 | PUT `/page/markdown` | `page.markdown.save` | H. JSON `{slug,sourceId,revision,content}`, frontmatter and up to 256 KiB Markdown. Anchored edit verified by revision and content readback. 204 for verified or unchanged content, 409 for stale/uneditable baseline. |
@@ -71,6 +74,7 @@ All paths in this table start with `/api/authoring`, and all operations with `au
 | --- | --- | --- |
 | GET `/inspector` | `inspector` | `slug,sourceId`; `{tags,timeline}` with separate `ready` values or unavailable outcomes. Timeline limit 100. |
 | GET `/extraction` | `extraction` | `list=pending\|unattributed\|possible_duplicates`, optional digit `offset` through six digits, optional `cursor` through 1,024 chars for duplicates only. `ready.value` contains an upstream list window (25). |
+| GET `/evidence` | `evidence` | `mode=conflicts` requires `sourceId,slug`. `mode=contradictions` accepts optional `slug` (substring) and `severity=low\|medium\|high`. Reads up to 20 groups or findings. States include `ready`, `empty`, `not_found`, `no_run`, `invalid`, and `unavailable`. Evidence values include a truncation flag. |
 | POST `/baseline` | `baseline` | `{slug,sourceId,mode}`, mode `append` or `replace`. Ready value contains revision and tailHash or revision and full content. |
 | POST `/capture` | `capture` | `{sourceId,content,requestId}`, note up to 32 KiB. Submits `capture`. |
 | POST `/create` | `create` | `{slug,sourceId,content,requestId}`, complete Markdown up to 128 KiB. Submits `put_page` without expected revision. |
@@ -83,7 +87,11 @@ All paths in this table start with `/api/authoring`, and all operations with `au
 | POST `/keep` | `keep` | `{id}` only, positive signed-64-bit decimal string. Returns verified matching item decision or refusal/unknown. |
 | POST `/undo` | `undo` | `{id,confirmed:true}`, one item. Returns matching undo or upstream resolution status. |
 
-See [authoring handlers](../../server/authoring.mjs) and [browser API](../../src/app/authoring-api.ts).
+GET `/api/authoring/contradiction-check` returns the latest Atlas process status and the fixed scope. POST to the same path with `{"confirmed":true}` starts a run and returns 202. The POST requires the same-origin loopback HTTP request, trusted GBrain HTTP and an executable absolute `ATLAS_GBRAIN_CLI` path. A running check returns 409. Atlas retains one status in memory and verifies the CLI run ID through the scoped stored findings read before returning `verified`.
+
+Evidence review uses only the selected MCP connection’s advertised `find_conflicts` or `find_contradictions`. Atlas checks the exact conflict identity and requires the scoped stored-finding response. Browser replies contain allowlisted evidence and coverage fields.
+
+See [evidence handler](../../server/evidence-review.mjs), [authoring handlers](../../server/authoring.mjs) and [browser API](../../src/app/authoring-api.ts).
 
 ## WebSocket protocol
 

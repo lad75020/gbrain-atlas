@@ -67,7 +67,9 @@
       @for (tab of tabs; track tab.id) {
         <section role="tabpanel" [id]="'panel-' + tab.id" [attr.aria-labelledby]="'tab-' + tab.id"
           [hidden]="activeTab() !== tab.id" tabindex="0">
-          @if (activeTab() === tab.id) {
+          @if (tab.id === 'orphans') {
+            <div class="atlas-panel"><app-orphans [active]="activeTab() === 'orphans'" (inspect)="select($event.slug, $event.sourceId, true)" /></div>
+          } @else if (activeTab() === tab.id) {
             @switch (tab.id) {
               @case ('activity') { <atlas-activity [typeColor]="typeColor" [registerTypes]="registerActivityTypes" /> }
               @case ('exact') { <ng-container [ngTemplateOutlet]="graphPanel" /> }

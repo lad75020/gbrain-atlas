@@ -23,14 +23,20 @@ export function nativeTransport() {
 const stdioReads = new Set([
   'get_stats', 'list_pages', 'get_page', 'get_links', 'get_backlinks', 'search', 'search_exact', 'query', 'rank_entities',
   'get_brain_identity', 'get_health', 'get_status_snapshot', 'run_doctor',
-  'get_job_stats', 'list_jobs', 'quarantine_list', 'get_timeline', 'extraction_pending',
+  'get_job_stats', 'list_jobs', 'quarantine_list', 'get_timeline', 'extraction_pending', 'find_conflicts', 'find_contradictions',
+  'find_orphans', 'find_pages',
 ]);
 
-const incompleteResponse = (result, allowBodyOmission = false) => [
-  result, result._meta, ...(result.content ?? []).map(item => item._meta),
-  ...(allowBodyOmission && (result.structuredContent?.result ?? result.structuredContent)?.body === 'none'
-    ? [] : [result.structuredContent]),
-].some(value => value?.truncated === true || value?.has_more === true);
+function incompleteResponse(result, allowBodyOmission = false, name) {
+  const structured = result.structuredContent;
+  const conflictBody = name === 'find_conflicts' && structured?.protocol_version === 1 &&
+    typeof structured.found === 'boolean' && Array.isArray(structured.conflicts);
+  // A direct conflict result carries a domain scan flag. Envelope truncation
+  // still means the reply itself is incomplete.
+  return [result, result._meta, ...(result.content ?? []).map(item => item._meta),
+    ...(allowBodyOmission && (structured?.result ?? structured)?.body === 'none' ? [] : [structured]),
+  ].some(value => (value?.truncated === true && !(conflictBody && value === structured)) || value?.has_more === true);
+}
 
 function decode(result, native, name, strict) {
   if (result.isError) throw new Error(result.content?.map((item) => item.text).join('\n') || 'GBrain returned an error');
@@ -39,6 +45,11 @@ function decode(result, native, name, strict) {
   const notices = result._meta?.gbrain_notices ?? structured?.gbrain_notices ?? [];
   const listing = ['list_pages', 'list_jobs', 'get_versions', 'get_links', 'get_backlinks'].includes(name);
   const linkListing = name === 'get_links' || name === 'get_backlinks';
+  if (strict && ['find_orphans', 'find_pages', 'get_links', 'get_backlinks', 'list_pages', 'get_page'].includes(name) &&
+      (result._meta?.degraded || structured?.degraded || notices.some(notice => notice.kind !== 'info') ||
+        blocks.slice(1).some(block => /^\[gbrain degraded[:\]]/.test(block.text)))) {
+    throw new Error('Degraded GBrain response');
+  }
   if (name === 'search_exact') {
     const [json, ...trail] = (blocks[0]?.text ?? '').split(/\r?\n(?=\[gbrain degraded:)/);
     const scan = structured?.result ?? structured ?? JSON.parse(json);
@@ -168,7 +179,7 @@ export function createGBrainClient({ url, trustedMcpUrl, stdio } = {}) {
         rpcMs = performance.now() - started;
         phase = 'decode';
         started = performance.now();
-        if ((rejectIncomplete || strict) && incompleteResponse(result, allowBodyOmission)) {
+        if ((rejectIncomplete || strict) && incompleteResponse(result, allowBodyOmission, name)) {
           outcome = 'incomplete';
           if (strict) throw new Error('Incomplete GBrain response');
           return null;

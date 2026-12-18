@@ -22,6 +22,9 @@ import { deletionPlan, deleteExclusivePages, localDeletionRead, softDeletePage }
 import { rankHubs, traverse, validGraphSlug } from './connections.mjs';
 import { createProjectDiscovery } from './project-discovery.mjs';
 import { scanLiteral, semanticSearch } from './search.mjs';
+import { createContradictionCheck } from './contradiction-check.mjs';
+import { evidenceReview } from './evidence-review.mjs';
+import { createOrphanLinker, listOrphans, searchOrphanTargets, validLinkSearch } from './orphans.mjs';
 import { createAuthoring, extractionReview, inspectPage, learnedReview, pageBaseline } from './authoring.mjs';
 
 const app = express();
@@ -309,8 +312,39 @@ let atomDrain;
 let stalePageRepair;
 let http;
 let discovery;
-let authoring, trustedAuthoring;
+let authoring, trustedAuthoring, contradictionCheck;
 let cancelJob;
+let linkOrphan;
+
+const orphanRead = fn => route(async (req, res) => {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  res.once('close', abort);
+  const signal = req.signal ? AbortSignal.any([controller.signal, req.signal]) : controller.signal;
+  try {
+    await settings.readBrain(brain => fn(req, res, brain, signal));
+  } finally {
+    res.off('close', abort);
+  }
+});
+
+operation('orphans.list', 'get', '/api/orphans', orphanRead(async (_req, res, brain, signal) => {
+  const list = await listOrphans(brain, signal);
+  if (!res.destroyed) res.json({ ...list, writable: brain.mode === 'http' && trustedAuthoring });
+}));
+operation('orphans.targets', 'get', '/api/orphans/targets', orphanRead(async (req, res, brain, signal) => {
+  if (!validLinkSearch(req.query)) return res.status(400).json({ error: 'Use letters, numbers, slashes, dots, underscores or hyphens.' });
+  const matches = await searchOrphanTargets(brain, req.query, signal);
+  if (!res.destroyed) res.json(matches);
+}));
+
+// Keep this mutation on the HTTP route so it always runs the local origin gate.
+app.post('/api/orphans/link', requireLocalWrite, express.json({ limit: '2kb', inflate: false }), httpWrite(async (req, res) => {
+  if (!trustedAuthoring) return res.status(403).json({ error: 'Adding orphan links requires trusted loopback GBrain HTTP.' });
+  const { status, body } = await linkOrphan(req.body);
+  if (status === 200) invalidateHealth();
+  if (!res.destroyed) res.status(status).json(body);
+}), operationError('Invalid orphan link request'));
 
 operation('jobs.read', 'get', '/api/jobs', brainRoute(async (req, res, { call, mode }) => {
   const signal = req.signal ? AbortSignal.any([req.signal, AbortSignal.timeout(3500)]) : AbortSignal.timeout(3500);
@@ -329,6 +363,24 @@ operation('authoring.inspector', 'get', '/api/authoring/inspector', route((req, 
   settings.readBrain(async brain => res.json(await inspectPage(brain, req.query, req.signal)))));
 operation('authoring.extraction', 'get', '/api/authoring/extraction', route((req, res) =>
   settings.readBrain(async brain => res.json(await extractionReview(brain, req.query, req.signal)))));
+
+app.get('/api/authoring/contradiction-check', (_req, res) => {
+  const status = contradictionCheck.status();
+  res.json({ ...status, available: status.available && trustedAuthoring && settings.transport().transport === 'http' });
+});
+app.post('/api/authoring/contradiction-check', requireLocalWrite,
+  express.json({ limit: '1kb', inflate: false }), httpWrite(async (req, res) => {
+    if (!trustedAuthoring) return res.status(403).json({ error: 'Contradiction checks require trusted loopback GBrain HTTP.' });
+    if (Object.keys(req.query).length || req.body?.confirmed !== true || Object.keys(req.body).length !== 1) {
+      return res.status(400).json({ error: 'Confirm the fixed contradiction check.' });
+    }
+    const { status, body, done } = contradictionCheck.start();
+    res.status(status).json(body);
+    await done;
+  }), operationError('Invalid contradiction check request'));
+
+operation('authoring.evidence', 'get', '/api/authoring/evidence', route((req, res) =>
+  settings.readBrain(async brain => res.json(await evidenceReview(brain, req.query, req.signal, req.body)))));
 
 const authoringBody = 1024 * 1024;
 for (const [action, path] of Object.entries({
@@ -632,7 +684,13 @@ export function startAtlas({ trustedOperationsMcpUrl = defaultMcpUrl, stdio, gra
   const autoDrainEnabled = () => atomDrain.autoStatus().enabled;
   http = createGBrainClient({ url, trustedMcpUrl: trustedMcp ? trustedOperationsMcpUrl : undefined });
   trustedAuthoring = trustedMcp;
+  contradictionCheck = createContradictionCheck(trustedMcp ? process.env.ATLAS_GBRAIN_CLI : undefined,
+    async (runId, signal) => {
+      const review = await settings.readBrain(brain => evidenceReview(brain, { mode: 'contradictions' }, signal));
+      return review.value?.run_id === runId;
+    });
   cancelJob = createJobCancellation(http.call);
+  linkOrphan = createOrphanLinker(http.call);
   deletionRead = trustedMcp ? localDeletionRead(process.env.ATLAS_GBRAIN_CLI) : null;
   trashLinkCounts = trustedMcp ? (readTrashLinkCounts ?? localTrashLinkCounts(process.env.ATLAS_GBRAIN_CLI)) : null;
   trashReview = trustedMcp ? (reviewTrash ?? localTrashReview(process.env.ATLAS_GBRAIN_CLI)) : null;
@@ -673,7 +731,7 @@ export function startAtlas({ trustedOperationsMcpUrl = defaultMcpUrl, stdio, gra
     stopping = true;
     closeSocket();
     server.close();
-    Promise.allSettled([graph.close(), atomDrain.stop(), stalePageRepair.stop()]).then(settings.close).finally(() => process.exit(0));
+    Promise.allSettled([graph.close(), atomDrain.stop(), stalePageRepair.stop(), contradictionCheck.stop()]).then(settings.close).finally(() => process.exit(0));
   });
 }
 

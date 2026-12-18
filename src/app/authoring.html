@@ -1,4 +1,4 @@
-<dialog #dialog aria-labelledby="authoring-heading">
+<dialog #dialog aria-labelledby="authoring-heading" (close)="closeReview()">
   <header>
     <h2 id="authoring-heading">GBrain authoring and review</h2>
     <button class="close-icon" type="button" aria-label="Close" title="Close" (click)="dialog.close()">
@@ -24,6 +24,146 @@
 
 <ng-template #actionForm>
   @if (mode() === 'review') {
+    <section aria-labelledby="evidence-heading">
+      <h3 id="evidence-heading">Review evidence</h3>
+      <p>These are signals to investigate, not decisions about which claim is correct. Reviewing evidence does not change either claim or run a new contradiction check.</p>
+      @let check = contradictionCheck();
+      <button type="button" (click)="runContradictionCheck()"
+        [disabled]="!locallyWritable || !check?.available || check?.state === 'running' || checkSubmitting()">
+        Run contradiction check
+      </button>
+      <div role="status" aria-atomic="true" class="evidence-status">
+        @if (checkMessage()) { <p>{{ checkMessage() }}</p> }
+        @if (!locallyWritable || (check && !check.available)) {
+          <p>Running checks requires local Atlas with trusted GBrain HTTP and a configured CLI.</p>
+        }
+        @switch (check?.state) {
+          @case ('running') { <p>Contradiction check running…</p> }
+          @case ('failed') { <p>The check failed or exceeded its time limit.</p> }
+          @case ('unverified') { <p>The check ended. Atlas could not verify a new stored report.</p> }
+          @case ('verified') { <p>Atlas verified the check’s report in GBrain. Review stored findings to see visible results.</p> }
+          @default {
+            @if (!check && locallyWritable) { <p>Contradiction check status is unavailable.</p> }
+          }
+        }
+      </div>
+      <label>Evidence type
+        <select [ngModel]="evidenceMode()" (ngModelChange)="selectEvidenceMode($event)">
+          <option value="conflicts">Conflicting values</option>
+          <option value="contradictions">Stored suspected contradictions</option>
+        </select>
+      </label>
+      @let conflicts = evidenceMode() === 'conflicts';
+      <form (ngSubmit)="readEvidence()">
+        @if (conflicts) {
+          <label>Source ID
+            <input name="sourceId" required maxlength="64" spellcheck="false"
+              [ngModel]="evidenceSource()" (ngModelChange)="evidenceSource.set($event); resetEvidence()">
+          </label>
+        }
+        <label>{{ conflicts ? 'Entity slug' : 'Slug filter (optional)' }}
+          <input name="slug" [required]="conflicts" maxlength="300" spellcheck="false"
+            [ngModel]="evidenceSlug()" (ngModelChange)="evidenceSlug.set($event); resetEvidence()">
+        </label>
+        @if (!conflicts) {
+          <label>Severity
+            <select name="severity" [ngModel]="evidenceSeverity()"
+              (ngModelChange)="evidenceSeverity.set($event); resetEvidence()">
+              <option value="">All severities</option>
+              <option value="low">Low</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+            </select>
+          </label>
+        }
+        <button type="submit" [disabled]="evidence()?.state === 'loading' ||
+          (conflicts && (!evidenceSource().trim() || !evidenceSlug().trim()))">
+          {{ conflicts ? 'Find conflicting values' : 'Load stored findings' }}
+        </button>
+      </form>
+      @let response = evidence();
+      <div role="status" aria-atomic="true" class="evidence-status">
+        @switch (response?.state) {
+          @case ('loading') { Loading evidence… }
+          @case ('not_found') { No readable entity matched the exact Source ID and slug. }
+          @case ('no_run') { GBrain has no stored contradiction run from the last 30 days. }
+          @case ('invalid') { {{ response?.message }} }
+          @case ('unavailable') { {{ response?.message || 'Evidence is unavailable.' }} }
+          @case ('empty') {
+            {{ conflicts ? 'No conflicting values in the scanned evidence.' : 'No visible findings match these filters in the stored run.' }}
+          }
+          @case ('ready') {
+            {{ conflicts ? 'Conflicting values loaded.' : 'Stored findings loaded.' }}
+          }
+        }
+        @if (response?.value?.truncated) { Some evidence was omitted or shortened. Results are incomplete. }
+      </div>
+      @if (response?.value; as view) {
+        @if (view.kind === 'conflicts') {
+          <p>{{ view.entity.title || view.entity.slug }} · {{ view.entity.source_id }} / {{ view.entity.slug }}
+            @if (!view.entity.page) { · Fact-based entity }
+          </p>
+          <p>Scanned {{ view.scanned.pages }} pages, {{ view.scanned.paragraphs }} paragraphs and {{ view.scanned.facts }} facts.
+            GBrain supplies up to five citations per value.</p>
+          @for (group of view.groups; track $index) {
+            <article>
+              <h4>{{ group.attribute }} · {{ group.kind }}</h4>
+              <ul>
+                @for (item of group.values; track $index) {
+                  <li>
+                    <p class="verbatim">{{ item.value }}</p>
+                    @if (item.newest_event_ts) { <p>Latest citation {{ item.newest_event_ts }}</p> }
+                    @if (item.change_cue) { <p>Possible change over time</p> }
+                    <ul>
+                      @for (cite of item.citations; track $index) {
+                        <li>
+                          <p>{{ cite.source_id }}@if (cite.anchor || cite.page_slug) { / {{ cite.anchor || cite.page_slug }} }
+                            @if (cite.paragraph_id && !cite.anchor) { · Paragraph {{ cite.paragraph_id }} }
+                            @if (cite.fact_id) { · Fact {{ cite.fact_id }} }
+                            @if (cite.timeline_id) { · Timeline entry {{ cite.timeline_id }} }
+                            @if (cite.event_ts) { · {{ cite.event_ts }} }
+                          </p>
+                          <p class="verbatim">{{ cite.quote }}</p>
+                        </li>
+                      }
+                    </ul>
+                  </li>
+                }
+              </ul>
+            </article>
+          }
+        } @else {
+          <p>Stored run {{ view.ran_at }} · Showing {{ view.findings.length }} of {{ view.total_visible }} visible findings.
+            Labels reflect the stored assessment.</p>
+          @for (finding of view.findings; track $index) {
+            <article>
+              <h4>{{ finding.axis || 'Suspected contradiction' }}</h4>
+              <p>Severity {{ finding.severity }}
+                @if (finding.verdict) { · {{ finding.verdict.replaceAll('_', ' ') }} }
+              </p>
+              <ol class="evidence-sides" aria-label="Claims in the stored finding">
+                @for (side of [finding.a, finding.b]; track $index) {
+                  <li>
+                    <p>{{ side.source_id }} / {{ side.slug }}
+                      @if (side.chunk_id) { · Chunk {{ side.chunk_id }} }
+                      @if (side.take_id) { · Take {{ side.take_id }} }
+                      @if (side.take_row_num) { · Row {{ side.take_row_num }} }
+                    </p>
+                    @if (side.effective_date) {
+                      <p>Effective {{ side.effective_date }}{{ side.effective_date_source ? ' · ' + side.effective_date_source : '' }}</p>
+                    }
+                    @if (side.holder || side.trust_tier) {
+                      <p>{{ side.holder }}{{ side.holder && side.trust_tier ? ' · ' : '' }}{{ side.trust_tier }}</p>
+                    }
+                    <p class="verbatim">{{ side.text }}</p>
+                  </li>
+                }
+              </ol>
+            </article>
+          }
+        }
+      }
+    </section>
     <section>
       <h3>Newly learned</h3>
       <label>Since <input type="date" [ngModel]="since()" (ngModelChange)="since.set($event)"></label>

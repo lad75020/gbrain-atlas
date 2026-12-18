@@ -10,6 +10,7 @@ import { OperationsHealth } from './operations-health';
 import { JobManager } from './job-manager';
 import { LIGHT_ACCENTS, Settings, type LightAccent } from './settings';
 import { PageRecovery } from './page-recovery';
+import { Orphans } from './orphans';
 import { arrangeGraph } from './graph-layout';
 import { GraphPan } from './graph-pan';
 import { Galaxy } from './galaxy';
@@ -22,10 +23,11 @@ import type { ConnectionNode, DateField, Detail, DiscoveryScan, Graph, Link, Lit
 type ThemePreference = 'system' | 'dark' | 'light';
 const ATLAS_TABS = [
   { id: 'activity', label: 'Activity' },
-  { id: 'exact', label: 'Exact Rings' },
+  { id: 'exact', label: 'Ring View' },
   { id: 'galaxy', label: 'Galaxy' },
   { id: 'ranked', label: 'Server-ranked hubs' },
-  { id: 'discovery', label: 'Find missing project links' },
+  { id: 'discovery', label: 'Project Links' },
+  { id: 'orphans', label: 'Orphans' },
   { id: 'search', label: 'Search' },
   { id: 'trash', label: 'Trash' },
 ] as const;
@@ -56,7 +58,7 @@ function savedTheme(): ThemePreference {
 
 @Component({
   selector: 'app-root',
-  imports: [DatePipe, NgTemplateOutlet, FormsModule, OperationsHealth, JobManager, Settings, PageRecovery, GraphPan, Galaxy, Authoring, PageStructure, LiquidHighlight, Activity],
+  imports: [DatePipe, NgTemplateOutlet, FormsModule, OperationsHealth, JobManager, Settings, PageRecovery, Orphans, GraphPan, Galaxy, Authoring, PageStructure, LiquidHighlight, Activity],
   templateUrl: './app.html',
   styleUrl: './app.css',
   changeDetection: ChangeDetectionStrategy.OnPush,

@@ -53,12 +53,12 @@ export async function* readLinkWindows(call, name, args, signal) {
   } while (cursor);
 }
 
-export async function readEdges(call, target, direction, signal) {
+export async function readEdges(call, target, direction, signal, selectors = {}) {
   const outgoing = direction === 'outgoing';
   const name = outgoing ? 'get_links' : 'get_backlinks';
   const edges = [];
   const seen = new Set();
-  for await (const rows of readLinkWindows(call, name, { slug: target.slug, source_id: target.source_id }, signal)) {
+  for await (const rows of readLinkWindows(call, name, { slug: target.slug, source_id: target.source_id, ...selectors }, signal)) {
     for (const row of rows) {
       const from = endpoint(row, 'from'), to = endpoint(row, 'to');
       if (!graphIdentity(from) || !graphIdentity(to) ||

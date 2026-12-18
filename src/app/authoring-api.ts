@@ -63,6 +63,50 @@ export interface ExtractionRows {
   reason?: string;
 }
 
+export type EvidenceMode = 'conflicts' | 'contradictions';
+export type EvidenceQuery = { mode: 'conflicts'; slug: string; sourceId: string } |
+  { mode: 'contradictions'; slug?: string; severity?: string };
+
+interface EvidenceCitation {
+  source_id: string;
+  page_slug: string | null;
+  paragraph_id: string | null;
+  anchor: string | null;
+  fact_id: number | null;
+  timeline_id: number | null;
+  event_ts: string | null;
+  quote: string;
+}
+
+interface FindingSide {
+  source_id: string;
+  slug: string;
+  text: string;
+  effective_date: string | null;
+  effective_date_source: string | null;
+  chunk_id: number | null;
+  take_id: number | null;
+  take_row_num: number | null;
+  holder: string | null;
+  trust_tier: string | null;
+}
+
+export type EvidenceView = {
+  kind: 'conflicts';
+  entity: { slug: string; source_id: string; title: string | null; page: boolean };
+  scanned: { pages: number; paragraphs: number; facts: number };
+  groups: { attribute: string; kind: string; values: {
+    value: string; newest_event_ts: string | null; change_cue: boolean; citations: EvidenceCitation[];
+  }[] }[];
+  truncated: boolean;
+} | {
+  kind: 'contradictions';
+  ran_at: string;
+  total_visible: number;
+  findings: { verdict: string | null; severity: string; axis: string; a: FindingSide; b: FindingSide }[];
+  truncated: boolean;
+};
+
 export type AuthoringAction = 'baseline' | 'capture' | 'create' | 'replace' | 'append' |
   'batchPreview' | 'batchCommit' | 'receipt' | 'keep' | 'undo';
 
@@ -84,6 +128,10 @@ export class AuthoringApi {
     return this.socket.call<AtlasOutcome<ExtractionView>>('authoring.extraction', {
       list, offset: String(offset), ...(cursor && { cursor }),
     });
+  }
+
+  evidence(query: EvidenceQuery) {
+    return this.socket.call<AtlasOutcome<EvidenceView>>('authoring.evidence', query);
   }
 
   submit(action: AuthoringAction, body: object) {

@@ -53,3 +53,27 @@ test('graph reports truncation carried only in native MCP text', async t => {
   t.after(() => client.close());
   assert.deepEqual(await loadAllLinks(client.call, [{ slug: 'fixture' }]), { links: [], linkErrors: 1 });
 });
+
+test('native evidence reads preserve domain scan truncation and reject incomplete envelopes', async t => {
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const server = new Server({ name: 'fixture', version: '1' }, { capabilities: { tools: {} } });
+  const conflicts = { protocol_version: 1, slug: 'fixture/page', found: true, conflicts: [], truncated: true };
+  const names = [];
+  server.setRequestHandler(CallToolRequestSchema, ({ params }) => {
+    names.push(params.name);
+    const value = params.name === 'find_conflicts' ? conflicts : { contradictions: [], total_visible: 0 };
+    return {
+      structuredContent: value, content: [{ type: 'text', text: JSON.stringify(value) }],
+      ...(params.arguments?.partial && { _meta: { truncated: true } }),
+    };
+  });
+  await server.connect(serverTransport);
+  const client = createGBrainClient({ stdio: () => clientTransport });
+  t.after(() => client.close());
+  const options = { strict: true, toolEnvelope: true };
+  assert.deepEqual(await client.call('find_conflicts', {}, options), conflicts);
+  assert.deepEqual(await client.call('find_contradictions', {}, options), { contradictions: [], total_visible: 0 });
+  await assert.rejects(client.call('find_conflicts', { partial: true }, options), /Incomplete GBrain response/);
+  await assert.rejects(client.call('learned_undo', {}, options), /Tool unavailable over Atlas stdio/);
+  assert.deepEqual(names, ['find_conflicts', 'find_contradictions', 'find_conflicts']);
+});

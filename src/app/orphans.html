@@ -1,0 +1,84 @@
+<section aria-labelledby="orphans-heading">
+  <header class="orphans-header">
+    <h2 id="orphans-heading">Orphans</h2>
+    <button type="button" class="outline" (click)="refresh()" [disabled]="loading() || adding() || !!pending()">Refresh</button>
+  </header>
+  <p>Pages with no live incoming or outgoing links in GBrain’s visible scope. GBrain applies its orphan reporting policy.</p>
+  @if (loading()) { <p role="status">Loading orphans…</p> }
+  @if (outcome()) { <p role="status">{{ outcome() }}</p> }
+  @if (stale() || pending()) { <p role="status">The orphan list may be stale.</p> }
+  @if (listError()) { <p class="alert" role="alert">{{ listError() }}</p> }
+  @if (writeError()) { <p class="alert" role="alert">{{ writeError() }}</p> }
+  @if (pending(); as request) {
+    <p>{{ request.slug }} → {{ request.targetSlug }}</p>
+    <button type="button" class="outline" (click)="addLink(true)" [disabled]="adding()">Check link</button>
+  }
+
+  @if (list(); as result) {
+    @if (result.message && result.message !== listError()) { <p role="status">{{ result.message }}</p> }
+    @if (result.state !== 'unavailable') {
+      @if (result.state === 'complete') { <p>{{ result.pages.length }} orphan pages</p> }
+      @else { <p>{{ result.pages.length }} of {{ result.total }} reported orphan pages</p> }
+      @if (result.excluded !== null || result.connectorRendersExcluded !== null) {
+        <p>GBrain exclusions:
+          @if (result.excluded !== null) { {{ result.excluded }} by orphan policy }
+          @if (result.excluded !== null && result.connectorRendersExcluded !== null) { · }
+          @if (result.connectorRendersExcluded !== null) { {{ result.connectorRendersExcluded }} connector renders }
+        </p>
+      }
+      @if (!locallyWritable || !result.writable) {
+        <p>Adding links requires local Atlas with trusted GBrain HTTP selected.</p>
+      }
+      @for (group of groups(); track group[0]) {
+        <h3>{{ group[0] }}</h3>
+        <ul class="orphan-pages">
+          @for (page of group[1]; track page.source_id + '/' + page.slug) {
+            <li>
+              <div class="orphan-row">
+                <button type="button" class="orphan-page" (click)="inspect.emit({ slug: page.slug, sourceId: page.source_id })">
+                  <strong>{{ page.title }}</strong>
+                  <small>{{ page.slug }} · {{ page.source_id }}</small>
+                </button>
+                @if (locallyWritable && result.writable && page.linkable) {
+                  <button type="button" class="outline" [attr.aria-label]="'Choose link target for ' + page.slug"
+                    [attr.aria-expanded]="editor() === page" [disabled]="loading() || stale() || adding() || !!pending()"
+                    (click)="editor() === page ? closeEditor() : openEditor(page)">Choose link target</button>
+                }
+              </div>
+
+              @if (editor() === page && !pending()) {
+                <div class="orphan-picker">
+                  <label for="orphan-search">Find a page by slug</label>
+                  <input id="orphan-search" role="combobox" autocomplete="off" aria-autocomplete="list"
+                    aria-controls="orphan-options" aria-describedby="orphan-search-status" [attr.aria-expanded]="popup()"
+                    [attr.aria-activedescendant]="highlight() < 0 ? null : 'orphan-option-' + highlight()"
+                    [value]="query()" [disabled]="adding()" (input)="search($any($event.target).value)"
+                    (focus)="!selected() && search(query())" (blur)="closePopup()" (keydown)="handleKey($event)" />
+                  <ul id="orphan-options" role="listbox" aria-label="Matching page slugs" [hidden]="!popup()">
+                    @for (match of matches(); track match.slug; let index = $index) {
+                      <li role="option" [id]="'orphan-option-' + index" [attr.aria-selected]="highlight() === index"
+                        (pointerdown)="$event.preventDefault()" (click)="choose(match)">
+                        <strong>{{ match.slug }}</strong><small>{{ match.title }}</small>
+                      </li>
+                    }
+                  </ul>
+                  <div id="orphan-search-status" role="status">
+                    @if (searchBusy()) { Searching slugs… }
+                    @else if (selected(); as target) { Selected {{ target.slug }} }
+                    @else if (searchMessage()) { {{ searchMessage() }} }
+                    @else if (popup()) { {{ matches().length }} suggestions }
+                  </div>
+                  <button type="button" class="outline" (click)="addLink()" [disabled]="!selected() || adding()">
+                    {{ adding() ? 'Verifying link…' : 'Add link' }}
+                  </button>
+                </div>
+              }
+            </li>
+          }
+        </ul>
+      } @empty {
+        @if (result.state === 'complete') { <p>No orphan pages in this scope.</p> }
+      }
+    }
+  }
+</section>

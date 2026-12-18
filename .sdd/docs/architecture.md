@@ -25,10 +25,10 @@ The canvas uses a lazy pool of up to four local GBrain MCP stdio workers. The se
 
 | View | Placement and degree | Trade-off |
 | --- | --- | --- |
-| Exact Rings | Counts eligible incident link rows. D3 link, radial, repulsion and collision forces settle in 160 ticks. The resulting order is distributed on exact-degree rings, and isolated pages are packed into outer rings. The layout expands the SVG view box to retain separation. | Represents the loaded page set but can be denser and more expensive than the overview. |
+| Ring View | Counts eligible incident link rows. D3 link, radial, repulsion and collision forces settle in 160 ticks. The resulting order is distributed on exact-degree rings, and isolated pages are packed into outer rings. The layout expands the SVG view box to retain separation. | Represents the loaded page set but can be denser and more expensive than the overview. |
 | Galaxy | Seeds placement by `sourceId` and `slug`, uses logarithmic distinct-neighbor heat for size and radius, then projects yaw, tilt and zoom into a 2D canvas. Edges with ambiguous slug-only endpoints are not assigned to a source. | Visual orientation rather than an authoritative cross-source edge view. |
 
-See [Exact Rings](../../src/app/graph-layout.ts) and [Galaxy projection](../../src/app/galaxy-layout.ts). [Activity](../../server/activity.mjs) aggregates page metadata into UTC day and type buckets without reading graph links.
+See [Ring View](../../src/app/graph-layout.ts) and [Galaxy projection](../../src/app/galaxy-layout.ts). [Activity](../../server/activity.mjs) aggregates page metadata into UTC day and type buckets without reading graph links.
 
 ### Inspector and search
 

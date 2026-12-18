@@ -55,3 +55,8 @@ pre { margin: 6px 0 0; padding: 10px; background: var(--surface); border-radius:
 @media (pointer: coarse) {
   :is(input, select, button, summary) { min-height: 44px; }
 }
+
+.evidence-status { margin-block-start: 8px; }
+.evidence-status:empty { padding: 0; border: 0; margin: 0; }
+.evidence-sides { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+@media (max-width: 35rem) { .evidence-sides { grid-template-columns: 1fr; gap: 8px; } }
