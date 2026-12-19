@@ -29,14 +29,14 @@ interface JobSnapshot {
     :host {
       --jobs-text: #afbec8; --jobs-strong: #e0e9ed; --jobs-accent: #8bd5c1;
       --jobs-danger: #f0a294; --jobs-surface: #16232e; --jobs-hover: #20313e;
-      --jobs-border: #41525e; --jobs-selected: #226057; --jobs-selected-text: #fff;
+      --jobs-border: #41525e; --jobs-running: #9ce5ab; --jobs-waiting: #f5d477;
       display: block; min-width: 0; padding-inline: 8px; color: var(--jobs-text);
       font-size: 12px; line-height: 1.5; color-scheme: dark;
     }
     :host-context([data-theme='light']) {
       --jobs-text: #395660; --jobs-strong: #162b32; --jobs-accent: #087758;
       --jobs-danger: #9c3226; --jobs-surface: #f6fbfa; --jobs-hover: #deebe8;
-      --jobs-border: #93aca9; --jobs-selected: #cce8da; --jobs-selected-text: #135c44;
+      --jobs-border: #93aca9; --jobs-running: #17613a; --jobs-waiting: #735600;
       color-scheme: light;
     }
     h2 { margin: 0 0 8px; font-size: 10px; letter-spacing: .12em; text-transform: uppercase; }
@@ -46,10 +46,17 @@ interface JobSnapshot {
     .counts span, li { background: var(--jobs-surface); border: 1px solid var(--jobs-border); border-radius: 5px; }
     strong { color: var(--jobs-strong); }
     .counts strong { display: block; font-size: 15px; font-variant-numeric: tabular-nums; }
+    .counts .count-running { --count-color: var(--jobs-running); }
+    .counts .count-waiting { --count-color: var(--jobs-waiting); }
+    .counts .count-stalled { --count-color: var(--jobs-danger); }
+    .counts :is(.count-running, .count-waiting, .count-stalled) {
+      color: var(--count-color); border-color: var(--count-color);
+      background: color-mix(in srgb, var(--jobs-surface) 90%, var(--count-color));
+    }
+    .counts :is(.count-running, .count-waiting, .count-stalled) strong { color: inherit; }
     .filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; margin-block: 8px; }
     button.outline { min-height: 44px; margin: 0; padding: 4px 8px; background: var(--jobs-surface); border: 1px solid var(--jobs-border); border-radius: 5px; color: var(--jobs-strong); }
     button.outline:hover { background: var(--jobs-hover); }
-    .filters button[aria-pressed='true'] { background: var(--jobs-selected); color: var(--jobs-selected-text); font-weight: 650; }
     button:focus-visible, ul:focus-visible { outline: 2px solid var(--jobs-accent); outline-offset: 2px; }
     ul { list-style: none; padding: 0; margin: 0 0 6px; max-height: 13rem; overflow: auto; }
     li { padding: 6px 8px; overflow-wrap: anywhere; }

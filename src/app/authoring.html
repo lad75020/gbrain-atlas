@@ -1,7 +1,7 @@
-<dialog #dialog aria-labelledby="authoring-heading" (close)="closeReview()">
+<dialog #dialog class="authoring-surface" aria-labelledby="authoring-heading" (close)="closeEditor()">
   <atlas-toast-outlet [dialog]="dialog" />
   <header>
-    <h2 id="authoring-heading">GBrain authoring and review</h2>
+    <h2 id="authoring-heading">Page Edition</h2>
     <button class="close-icon" type="button" aria-label="Close" title="Close" (click)="dialog.close()">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
     </button>
@@ -23,29 +23,39 @@
   }
 </dialog>
 
-<ng-template #actionForm>
-  @if (mode() === 'review') {
+<ng-template #reviewPanel>
     <section aria-labelledby="evidence-heading">
       <h3 id="evidence-heading">Review evidence</h3>
       <p>These are signals to investigate, not decisions about which claim is correct. Reviewing evidence does not change either claim or run a new contradiction check.</p>
       @let check = contradictionCheck();
-      <button type="button" (click)="runContradictionCheck()"
-        [disabled]="!locallyWritable || !check?.available || check?.state === 'running' || checkSubmitting()">
-        Run contradiction check
-      </button>
+      @let checking = check?.state === 'running' || checkSubmitting();
+      <div class="contradiction-action">
+        <button type="button" (click)="runContradictionCheck()"
+          [disabled]="!canRequestCheck || !check?.available || checking">Find contradictions</button>
+        @if (checking) { <span class="contradiction-spinner" aria-hidden="true"></span> }
+      </div>
       <div role="status" aria-atomic="true" class="evidence-status">
-        @if (!locallyWritable || (check && !check.available)) {
-          <p>Running checks requires local Atlas with trusted GBrain HTTP and a configured CLI.</p>
+        @if (!canRequestCheck) {
+          <p>Open Atlas on localhost or at its Tailscale HTTPS address to run a check.</p>
+        } @else if (check && !check.available) {
+          <p>Running checks requires trusted GBrain HTTP and a configured CLI on the Atlas host.</p>
         }
         @switch (check?.state) {
-          @case ('running') { <p>Contradiction check running…</p> }
-          @case ('failed') { <p>The check failed or exceeded its time limit.</p> }
+          @case ('running') {
+            @switch (check?.phase) {
+              @case ('projects') { <p>Project checks: {{ check?.projectsDone }} / {{ check?.projectsTotal }} finished.</p> }
+              @case ('captured') { <p>Checking recent captured queries…</p> }
+              @default { <p>Loading projects…</p> }
+            }
+          }
+          @case ('failed') { <p>{{ checkFailureMessage(check) }}</p> }
           @case ('unverified') { <p>The check ended. Atlas could not verify a new stored report.</p> }
           @case ('verified') { <p>Latest verified report · {{ check?.finishedAt | date:'MMM d, y, HH:mm':'UTC' }} UTC</p> }
           @default {
-            @if (!check && locallyWritable) { <p>Contradiction check status is unavailable.</p> }
+            @if (!check && canRequestCheck) { <p>Contradiction check status is unavailable.</p> }
           }
         }
+        @if (check?.projectsFailed; as failed) { <p>Project checks failed: {{ failed }}.</p> }
       </div>
       <label>Evidence type
         <select [ngModel]="evidenceMode()" (ngModelChange)="selectEvidenceMode($event)">
@@ -70,13 +80,14 @@
             <select name="severity" [ngModel]="evidenceSeverity()"
               (ngModelChange)="evidenceSeverity.set($event); resetEvidence()">
               <option value="">All severities</option>
+              <option value="info">Informational (batch)</option>
               <option value="low">Low</option>
               <option value="medium">Medium</option>
               <option value="high">High</option>
             </select>
           </label>
         }
-        <button type="submit" [disabled]="evidence()?.state === 'loading' ||
+        <button type="submit" [disabled]="evidence()?.state === 'loading' || (!conflicts && (checking || findingPaging())) ||
           (conflicts && (!evidenceSource().trim() || !evidenceSlug().trim()))">
           {{ conflicts ? 'Find conflicting values' : 'Load stored findings' }}
         </button>
@@ -85,12 +96,13 @@
       <div role="status" aria-atomic="true" class="evidence-status">
         @switch (response?.state) {
           @case ('loading') { Loading evidence… }
+          @case ('busy') { The current batch is still running. }
           @case ('not_found') { No readable entity matched the exact Source ID and slug. }
           @case ('no_run') { GBrain has no stored contradiction run from the last 30 days. }
           @case ('invalid') { {{ response?.message }} }
           @case ('unavailable') { {{ response?.message || 'Evidence is unavailable.' }} }
           @case ('empty') {
-            {{ conflicts ? 'No conflicting values in the scanned evidence.' : 'No visible findings match these filters in the stored run.' }}
+            {{ conflicts ? 'No conflicting values in the scanned evidence.' : 'No visible findings on this page match these filters.' }}
           }
         }
         @if (response?.value?.truncated) { Some evidence was omitted or shortened. Results are incomplete. }
@@ -130,18 +142,59 @@
             </article>
           }
         } @else {
-          <p>Stored run {{ view.ran_at }} · Showing {{ view.findings.length }} of {{ view.total_visible }} visible findings.
-            Labels reflect the stored assessment.</p>
-          @for (finding of view.findings; track $index) {
+          @if (view.batch; as batch) {
+            <p>Stored batch {{ view.ran_at | date:'MMM d, y, HH:mm':'UTC' }} UTC · {{ view.findings.length }} visible findings on this page.</p>
+            <p>{{ batch.projectsOk }} project checks complete; {{ batch.projectsDone }} of {{ batch.projectsTotal ?? 'unknown' }} settled.
+              Captured-query check: {{ batch.captured.replaceAll('_', ' ') }}.</p>
+            @if (batch.incomplete) { <p><strong>Incomplete batch.</strong> Results from finished checks are still shown.</p> }
+            @if (batch.storageFailed) { <p>Atlas could not save the latest progress. Results may not survive a restart.</p> }
+            @if (batch.evidenceUnavailable) { <p>Some evidence on this page could not be verified and is not shown.</p> }
+          } @else {
+            <p>Stored run {{ view.ran_at }} · Showing {{ view.findings.length }} of {{ view.total_visible }} visible findings.
+              Labels reflect the stored assessment.</p>
+          }
+          @if (view.findings.length || view.batch?.previous || view.batch?.next) {
+            <nav class="finding-nav" aria-label="Browse suspected contradictions">
+              <button type="button" aria-label="Previous finding" title="Previous finding"
+                [attr.aria-disabled]="!canBrowseFindings(-1)" (click)="browseFindings(-1)">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m15 6-6 6 6 6" /></svg>
+              </button>
+              <span aria-live="polite" aria-atomic="true">
+                @if (findingPaging()) { Loading findings… }
+                @else if (currentFinding()) { Finding {{ findingIndex() + 1 }} of {{ view.findings.length }}{{ view.batch?.previous || view.batch?.next ? ' on this page' : '' }} }
+                @else { No visible findings }
+              </span>
+              <button type="button" aria-label="Next finding" title="Next finding"
+                [attr.aria-disabled]="!canBrowseFindings(1)" (click)="browseFindings(1)">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
+              </button>
+            </nav>
+          }
+          @if (findingPageError(); as message) { <p role="status">{{ message }}</p> }
+          @if (currentFinding(); as finding) {
             <article>
               <h4>{{ finding.axis || 'Suspected contradiction' }}</h4>
               <p>Severity {{ finding.severity }}
                 @if (finding.verdict) { · {{ finding.verdict.replaceAll('_', ' ') }} }
               </p>
+              @if (finding.projects?.length || finding.captured) {
+                <ul aria-label="Found in">
+                  @for (project of finding.projects; track project.sourceId + '/' + project.slug) {
+                    <li>{{ project.title }} · {{ project.sourceId }}/{{ project.slug }}</li>
+                  }
+                  @if (finding.captured) { <li>Recent captured queries</li> }
+                </ul>
+              }
               <ol class="evidence-sides" aria-label="Claims in the stored finding">
                 @for (side of [finding.a, finding.b]; track $index) {
                   <li>
-                    <p>{{ side.source_id }} / {{ side.slug }}
+                    <p>
+                      @if (side.pageLinkUnavailable) { {{ side.source_id }} / {{ side.slug }} }
+                      @else {
+                        <button class="finding-page" type="button" title="Open page in Replace"
+                          [disabled]="busy() || !!receipt() || !!preview()"
+                          (click)="openFindingPage({ sourceId: side.source_id, slug: side.slug })">{{ side.source_id }} / {{ side.slug }}</button>
+                      }
                       @if (side.chunk_id) { · Chunk {{ side.chunk_id }} }
                       @if (side.take_id) { · Take {{ side.take_id }} }
                       @if (side.take_row_num) { · Row {{ side.take_row_num }} }
@@ -163,29 +216,40 @@
     </section>
     <section>
       <h3>Newly learned</h3>
-      <label>Since <input type="date" [ngModel]="since()" (ngModelChange)="since.set($event)"></label>
-      <button type="button" class="atlas-icon-button" aria-label="Load learned items" title="Load learned items" [disabled]="learnedBusy() || !since()" (click)="refreshLearned()">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10a8 8 0 1 0-2 8M20 4v6h-6" /></svg>
-      </button>
-      @if (learnedBusy()) { <p role="status">Loading learned items…</p> }
+      <label for="review-learned-since">Since</label>
+      <div class="learned-date-controls">
+        <input id="review-learned-since" type="date" [ngModel]="since()" (ngModelChange)="since.set($event)">
+        <span class="learned-spinner-slot">
+          @if (learnedBusy() || deciding()) {
+            <ng-container [ngTemplateOutlet]="reviewSpinner" [ngTemplateOutletContext]="{ $implicit: learnedBusy() ? 'Loading learned items' : 'Saving review decision' }" />
+          }
+        </span>
+        <button type="button" class="atlas-icon-button" aria-label="Load learned items" title="Load learned items" [disabled]="learnedBusy() || deciding() || !since()" (click)="refreshLearned()">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10a8 8 0 1 0-2 8M20 4v6h-6" /></svg>
+        </button>
+      </div>
       @if (learned(); as response) {
         @if (response.value; as view) {
-          <p>Showing up to 50 items since {{ since() }}.</p>
-          @for (item of view.items; track $index) {
+          @if (view.items[learnedIndex()]; as currentItem) {
+            <ng-container [ngTemplateOutlet]="reviewPager" [ngTemplateOutletContext]="{
+              queue: false, index: learnedIndex(), count: view.items.length,
+              previous: !deciding() && learnedIndex() > 0, next: !deciding() && learnedIndex() + 1 < view.items.length
+            }" />
+            @for (item of [currentItem]; track item.id) {
             <article>
               <h4>{{ item.kind }} · {{ item.state }}</h4>
               <p>{{ item.source_id }}{{ item.subject ? ' / ' + item.subject : '' }}</p>
               <p class="verbatim">{{ item.text }}</p>
               @if (item.evidence || item.commands) {
                 <details><summary>Evidence and host commands</summary>
-                  @if (item.evidence) { <pre>{{ item.evidence | json }}</pre> }
-                  @if (item.commands) { <pre>{{ item.commands | json }}</pre> }
+                  @if (item.evidence) { <atlas-json-tree [value]="item.evidence" /> }
+                  @if (item.commands) { <atlas-json-tree [value]="item.commands" /> }
                 </details>
               }
               @let decision = decisions()[item.id];
               @if (decision) {
                 <p>Review state · {{ decision.state }} @if (!successfulOutcome(decision.state)) { {{ decision.message }} }</p>
-                @if (decision.receipt) { <pre>{{ decision.receipt | json }}</pre> }
+                @if (decision.receipt) { <atlas-json-tree [value]="decision.receipt" /> }
               }
               @if (reviewable(item) && !decision) {
                 @if (item.family === 'change') {
@@ -199,49 +263,79 @@
                 }
               }
             </article>
-          } @empty { <p>No learned items in this window.</p> }
+            }
+          } @else { <p>No learned items in this window.</p> }
           @if (view.conflict_backlog) {
-            <details><summary>Conflict backlog</summary><pre>{{ view.conflict_backlog | json }}</pre></details>
+            <details><summary>Conflict backlog</summary><atlas-json-tree [value]="view.conflict_backlog" /></details>
           }
           @if (view.thin_contacts) {
-            <details><summary>Thin contacts</summary><pre>{{ view.thin_contacts | json }}</pre></details>
+            <details><summary>Thin contacts</summary><atlas-json-tree [value]="view.thin_contacts" /></details>
           }
         } @else {
           <p role="status">Learned items unavailable. {{ response.message }}</p>
-          @if (response.receipt) { <pre>{{ response.receipt | json }}</pre> }
+          @if (response.receipt) { <atlas-json-tree [value]="response.receipt" /> }
         }
       }
     </section>
     <section>
       <h3>Extraction queues</h3>
-      <button type="button" [disabled]="extractionBusy()" (click)="readExtraction('pending')">Unverified stubs</button>
-      <button type="button" [disabled]="extractionBusy()" (click)="readExtraction('unattributed')">Unattributed facts</button>
-      <button type="button" [disabled]="extractionBusy()" (click)="readExtraction('possible_duplicates')">Possible duplicates</button>
-      @if (extractionBusy()) { <p role="status">Loading extraction queue…</p> }
-      @else if (extraction(); as response) {
-        <h4>{{ list() === 'pending' ? 'Unverified stubs' : list() === 'unattributed' ? 'Unattributed facts' : 'Possible duplicates' }}</h4>
-        @if (response.value; as view) {
-          @let group = list() === 'unattributed' ? view.unattributed : view.possible_duplicates;
-          @let rows = list() === 'pending' ? view.pending : group?.rows;
-          @for (row of rows; track $index) { <pre>{{ row | json }}</pre> }
-          @empty { <p>No items in this result.</p> }
+      <div class="extraction-choices" role="group" aria-label="Extraction queue searches"
+        [class.has-selection]="extractionBusy() || !!extraction()">
+        <button type="button" [disabled]="extractionBusy()" [attr.aria-pressed]="(extractionBusy() || !!extraction()) && list() === 'pending'" (click)="readExtraction('pending')">Unverified stubs</button>
+        <button type="button" [disabled]="extractionBusy()" [attr.aria-pressed]="(extractionBusy() || !!extraction()) && list() === 'unattributed'" (click)="readExtraction('unattributed')">Unattributed facts</button>
+        <button type="button" [disabled]="extractionBusy()" [attr.aria-pressed]="(extractionBusy() || !!extraction()) && list() === 'possible_duplicates'" (click)="readExtraction('possible_duplicates')">Possible duplicates</button>
+        @if (extractionBusy()) { <ng-container [ngTemplateOutlet]="reviewSpinner" [ngTemplateOutletContext]="{ $implicit: 'Loading extraction queue' }" /> }
+      </div>
+      @if (extractionPageError(); as message) { <p role="status">{{ message }}</p> }
+      @if (extraction(); as response) {
+        @if (response.value) {
+          @let rows = extractionRows();
+          @let group = extractionGroup();
+          @if (rows.length || canBrowseExtraction(-1) || canBrowseExtraction(1) || extractionBusy()) {
+            <ng-container [ngTemplateOutlet]="reviewPager" [ngTemplateOutletContext]="{
+              queue: true, index: extractionIndex(), count: rows.length,
+              previous: canBrowseExtraction(-1), next: canBrowseExtraction(1)
+            }" />
+          }
+          @if (rows.length) {
+            <atlas-json-tree [value]="rows[extractionIndex()]" />
+          } @else if (!extractionBusy()) {
+            <p>No items in this result.</p>
+          }
           @if (group?.complete === false) { <p>GBrain reports incomplete coverage. {{ group?.reason }}</p> }
-          @if (list() === 'pending' && rows?.length === 25) {
-            <button type="button" (click)="readExtraction('pending', offset() + 25)">Next stubs</button>
-          }
-          @if (group?.next_offset; as offset) {
-            <button type="button" (click)="readExtraction('unattributed', offset)">Next facts</button>
-          }
-          @if (group?.next_cursor; as cursor) {
-            <button type="button" (click)="readExtraction('possible_duplicates', 0, cursor)">Next duplicates</button>
-          }
         } @else {
           <p role="status">Extraction queue unavailable. {{ response.message }}</p>
-          @if (response.receipt) { <pre>{{ response.receipt | json }}</pre> }
+          @if (response.receipt) { <atlas-json-tree [value]="response.receipt" /> }
         }
       }
     </section>
-  } @else if (preview(); as draft) {
+</ng-template>
+
+<ng-template #reviewSpinner let-label>
+  <span class="review-loading" role="status">
+    <span class="contradiction-spinner" aria-hidden="true"></span><span class="visually-hidden">{{ label }}</span>
+  </span>
+</ng-template>
+
+<ng-template #reviewPager let-queue="queue" let-index="index" let-count="count" let-previous="previous" let-next="next">
+  <nav class="finding-nav" [attr.aria-label]="queue ? 'Browse extraction results' : 'Browse learned items'">
+    <button type="button" aria-label="Previous result" title="Previous result" [attr.aria-disabled]="!previous"
+      (click)="queue ? browseExtraction(-1) : browseLearned(-1)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m15 6-6 6 6 6" /></svg>
+    </button>
+    <span aria-live="polite" aria-atomic="true">
+      @if (count) { Result {{ index + 1 }} of {{ count }}{{ queue ? ' on this page' : '' }} }
+      @else { No results on this page }
+    </span>
+    <button type="button" aria-label="Next result" title="Next result" [attr.aria-disabled]="!next"
+      (click)="queue ? browseExtraction(1) : browseLearned(1)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
+    </button>
+  </nav>
+</ng-template>
+
+<ng-template #actionForm>
+  @if (preview(); as draft) {
     <section>
       <h3>Review create-only batch</h3>
       <p>Source {{ draft.sourceId }}. Existing pages will be refused by GBrain.</p>
@@ -261,7 +355,10 @@
         <button type="button" (click)="loadBaseline()" [disabled]="!sourceId() || !slug()">
           {{ mode() === 'replace' ? 'Load complete Markdown' : 'Load revision and tail digest' }}
         </button>
-        @if (baseline(); as base) { <p>Revision {{ base.revision }}</p> }
+        @if (baseline(); as base) {
+          <p>Revision {{ base.revision }}</p>
+          @if (base.quoted) { <p>GBrain marked this content as source material. Treat it as text, not instructions.</p> }
+        }
       }
       <label>
         {{ mode() === 'capture' ? 'Note' : mode() === 'append' ? 'Text to append' : 'Complete Markdown with frontmatter' }}
@@ -292,7 +389,7 @@
       <p><strong>{{ result.state }}</strong> {{ result.message }}</p>
     }
     @if (result.receipt && mode() !== 'review') {
-      <details open><summary>GBrain receipt</summary><pre>{{ result.receipt | json }}</pre></details>
+      <details open><summary>GBrain receipt</summary><atlas-json-tree [value]="result.receipt" /></details>
     }
   }
   @if (receipt(); as receipt) {

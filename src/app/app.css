@@ -121,8 +121,6 @@
 
 .atlas-tabs { display: flex; flex-wrap: wrap; gap: .5rem; border-bottom: 1px solid #536b75; padding-bottom: .85rem; margin-bottom: 1rem; }
 .atlas-tabs button { height: auto; min-height: 36px; padding-block: .4rem; }
-.atlas-tabs button[aria-selected=true] { background: #226057; color: #fff; border-color: #509388; }
-.shell[data-theme=light] .atlas-tabs button[aria-selected=true] { background: var(--accent-soft,#cce8da); color: var(--accent-ink,#135c44); border-color: var(--accent-edge,#579780); }
 [role=tabpanel]:focus-visible { outline: 2px solid #72bfa6; outline-offset: 4px; }
 .trash-timeline { max-height: 3lh; }
 .search { display: flex; align-items: center; gap: .65rem; width: min(100%, 30rem); padding: .3rem .3rem .3rem .75rem; margin-bottom: 1rem; background: #192630; border: 1px solid #30404a; border-radius: 6px; }

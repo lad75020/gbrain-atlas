@@ -84,6 +84,7 @@ function contradictions(raw, { slug, severity }) {
         typeof member.text !== 'string' || !(id(member.chunk_id) || id(member.take_id))) throw new Error('Invalid finding side');
     return {
       source_id: member.source_id, slug: bounded.text(member.slug), text: bounded.text(member.text, 2000),
+      ...((member.slug.length > 300 || !validGraphSlug(member.slug)) && { pageLinkUnavailable: true }),
       chunk_id: id(member.chunk_id), take_id: id(member.take_id), take_row_num: id(member.take_row_num),
       effective_date: bounded.text(member.effective_date, 64), effective_date_source: bounded.text(member.effective_date_source),
       holder: bounded.text(member.holder), trust_tier: bounded.text(member.trust_tier, 64),

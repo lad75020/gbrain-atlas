@@ -33,6 +33,7 @@ const ATLAS_TABS = [
   { id: 'discovery', label: 'Project Links' },
   { id: 'orphans', label: 'Orphans' },
   { id: 'search', label: 'Search' },
+  { id: 'review', label: 'Review' },
   { id: 'trash', label: 'Trash' },
 ] as const;
 type AtlasTab = typeof ATLAS_TABS[number]['id'];
@@ -99,6 +100,7 @@ export class App implements OnInit {
   readonly activeTab = signal<AtlasTab>('activity');
   readonly focusedTab = signal<AtlasTab>('activity');
   private readonly recovery = viewChild.required(PageRecovery);
+  readonly authoring = viewChild.required(Authoring);
   private readonly orphans = viewChild(Orphans);
   private readonly inspector = viewChild.required<ElementRef<HTMLElement>>('inspector');
   private readonly injector = inject(Injector);
@@ -803,6 +805,7 @@ export class App implements OnInit {
     if (tab === this.activeTab()) return;
     if (this.activeTab() === 'discovery' && !this.requestedDiscoveryId) this.discoverySubscription?.unsubscribe();
     if (this.activeTab() === 'search' && this.searchMode() === 'literal') this.cancelSearch();
+    if (this.activeTab() === 'review' && tab !== 'review') this.authoring().leaveReview();
     this.activeTab.set(tab);
     if (tab === 'exact' || tab === 'galaxy') {
       if (this.graphView() !== tab) {
@@ -811,6 +814,7 @@ export class App implements OnInit {
       }
       this.load();
     } else if (tab === 'ranked') this.loadRanked();
+    else if (tab === 'review') this.authoring().openReview();
     else if (tab === 'discovery') this.openDiscovery();
     else if (tab === 'trash') this.recovery().openTrash();
   }

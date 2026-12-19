@@ -48,7 +48,30 @@ export class AtlasSocket {
   }
 
   stream(op: string, query: Record<string, string>): Observable<StreamEvent> {
-    return this.request({ type: 'call', op, query }).pipe(timeout({ each: 90_000 }));
+    const request = this.request({ type: 'call', op, query });
+    if (op !== 'graph.stream' && op !== 'graph.links') return request.pipe(timeout({ each: 90_000 }));
+
+    return new Observable<StreamEvent>(subscriber => {
+      let timer: ReturnType<typeof setTimeout>;
+      const reset = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => subscriber.error(new AtlasError(408, {
+          error: 'No pages or links were received for 30 seconds.',
+        })), 30_000);
+      };
+      reset();
+      subscriber.add(() => clearTimeout(timer));
+      return request.subscribe({
+        next: frame => {
+          // Phase markers and empty batches do not represent received graph data.
+          const rows = frame.event === 'pages' ? frame.data?.pages : frame.event === 'batch' ? frame.data?.links : undefined;
+          if (frame.type === 'event' && Array.isArray(rows) && rows.length) reset();
+          subscriber.next(frame);
+        },
+        error: error => subscriber.error(error),
+        complete: () => subscriber.complete(),
+      });
+    });
   }
 
   subscribe<T>(topic: string, fallback: T, query?: Record<string, string>): Observable<T> {

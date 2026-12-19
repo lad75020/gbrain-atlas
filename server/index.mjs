@@ -23,7 +23,8 @@ import { rankHubs, traverse, validGraphSlug } from './connections.mjs';
 import { createConnectionRemover, localConnectionStorage, sourceBoundConnectionClient } from './connection-removal.mjs';
 import { createProjectDiscovery } from './project-discovery.mjs';
 import { scanLiteral, semanticSearch } from './search.mjs';
-import { createContradictionCheck } from './contradiction-check.mjs';
+import { createContradictionCheck, listProjectChecks } from './contradiction-check.mjs';
+import { createBatchStore, readBatchFindings } from './contradiction-batch.mjs';
 import { evidenceReview } from './evidence-review.mjs';
 import { createOrphanLinker, listOrphans, readOrphanLinkTypes, searchOrphanTargets, validLinkSearch } from './orphans.mjs';
 import { createAuthoring, extractionReview, inspectPage, learnedReview, pageBaseline } from './authoring.mjs';
@@ -309,6 +310,16 @@ operation('page.markdown', 'get', '/api/page/markdown', brainRoute(async (req, r
   res.json({ content: page.content });
 }));
 
+function requireAtlasOriginWrite(req, res, next) {
+  if (req.get('host') !== new URL(atlasTailnetOrigin).host) return requireLocalWrite(req, res, next);
+  const site = req.get('sec-fetch-site');
+  if (req.get('origin') !== atlasTailnetOrigin || (site && site !== 'same-origin')) {
+    return res.status(403).json({ error: 'This operation requires the same Atlas origin' });
+  }
+  if (!req.is('application/json')) return res.status(415).json({ error: 'Expected JSON' });
+  next();
+}
+
 function requireLocalWrite(req, res, next) {
   const host = req.get('host');
   const site = req.get('sec-fetch-site');
@@ -354,8 +365,8 @@ operation('orphans.targets', 'get', '/api/orphans/targets', orphanRead(async (re
   if (!res.destroyed) res.json(matches);
 }));
 
-// Keep this mutation on the HTTP route so it always runs the local origin gate.
-app.post('/api/orphans/link', requireLocalWrite, express.json({ limit: '2kb', inflate: false }), httpWrite(async (req, res) => {
+// Keep this mutation on the HTTP route so it always runs the Atlas origin gate.
+app.post('/api/orphans/link', requireAtlasOriginWrite, express.json({ limit: '2kb', inflate: false }), httpWrite(async (req, res) => {
   if (!trustedAuthoring) return res.status(403).json({ error: 'Adding orphan links requires trusted loopback GBrain HTTP.' });
   const { status, body } = await linkOrphan(req.body);
   if (status === 200 && body.state === 'linked') {
@@ -397,9 +408,11 @@ app.get('/api/authoring/contradiction-check', (_req, res) => {
   const status = contradictionCheck.status();
   res.json({ ...status, available: status.available && trustedAuthoring && settings.transport().transport === 'http' });
 });
-app.post('/api/authoring/contradiction-check', requireLocalWrite,
+app.post('/api/authoring/contradiction-check', requireAtlasOriginWrite,
   express.json({ limit: '1kb', inflate: false }), httpWrite(async (req, res) => {
-    if (!trustedAuthoring) return res.status(403).json({ error: 'Contradiction checks require trusted loopback GBrain HTTP.' });
+    if (!trustedAuthoring || settings.transport().transport !== 'http') {
+      return res.status(403).json({ error: 'Contradiction checks require trusted loopback GBrain HTTP.' });
+    }
     if (Object.keys(req.query).length || req.body?.confirmed !== true || Object.keys(req.body).length !== 1) {
       return res.status(400).json({ error: 'Confirm the fixed contradiction check.' });
     }
@@ -409,7 +422,21 @@ app.post('/api/authoring/contradiction-check', requireLocalWrite,
   }), operationError('Invalid contradiction check request'));
 
 operation('authoring.evidence', 'get', '/api/authoring/evidence', route((req, res) =>
-  settings.readBrain(async brain => res.json(await evidenceReview(brain, req.query, req.signal, req.body)))));
+  settings.readBrain(async brain => {
+    const query = req.query;
+    if (query.mode === 'contradictions' && trustedAuthoring && brain.mode === 'http' && req.body === undefined &&
+        Object.keys(query).every(key => ['mode', 'slug', 'severity', 'cursor'].includes(key))) {
+      let batch;
+      try { batch = contradictionCheck.batch(); }
+      catch { return res.json({ state: 'unavailable', message: 'Atlas could not read its stored contradiction batch.' }); }
+      if (batch) {
+        const timeout = AbortSignal.timeout(30_000);
+        const signal = req.signal ? AbortSignal.any([req.signal, timeout]) : timeout;
+        return res.json(await readBatchFindings(batch, brain.call, query, signal));
+      }
+    }
+    res.json(await evidenceReview(brain, query, req.signal, req.body));
+  })));
 
 const authoringBody = 1024 * 1024;
 for (const [action, path] of Object.entries({
@@ -726,7 +753,8 @@ export function startAtlas({ trustedOperationsMcpUrl = defaultMcpUrl, stdio, gra
     async (runId, signal) => {
       const review = await settings.readBrain(brain => evidenceReview(brain, { mode: 'contradictions' }, signal));
       return review.value?.run_id === runId;
-    });
+    }, undefined, signal => listProjectChecks(http.call, signal),
+    createBatchStore(`${settingsPath(process.env.ATLAS_SETTINGS_PATH)}.contradiction-batch.json`));
   cancelJob = createJobCancellation(http.call);
   linkOrphan = createOrphanLinker(http.call);
   deletionRead = trustedMcp ? localDeletionRead(process.env.ATLAS_GBRAIN_CLI) : null;

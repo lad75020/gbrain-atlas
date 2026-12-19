@@ -109,7 +109,9 @@ export class Orphans {
   readonly editorLocked = computed(() => this.adding() || !!this.pending());
   readonly linkDisabled = computed(() => this.loading() || this.adding() || !!this.pending() ||
     (this.stale() && !this.useStaleRows()));
-  readonly locallyWritable = location.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(location.hostname);
+  readonly linkOriginAllowed =
+    (location.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(location.hostname)) ||
+    location.origin === 'https://mac-studio.tail4d2ab4.ts.net:4318';
 
   constructor() {
     effect(() => {

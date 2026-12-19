@@ -41,8 +41,8 @@
               @if (result.connectorRendersExcluded !== null) { {{ result.connectorRendersExcluded }} connector renders }
             </p>
           }
-          @if (!locallyWritable || !result.writable) {
-            <p>Adding links requires local Atlas with trusted GBrain HTTP selected.</p>
+          @if (!linkOriginAllowed || !result.writable) {
+            <p>Adding links requires loopback Atlas or its configured tailnet HTTPS address, with trusted GBrain HTTP selected.</p>
           } @else if (!linkTypes().length) {
             <p>Atlas could not verify the active GBrain link types.</p>
           }
@@ -87,7 +87,7 @@
                   <strong>{{ page.title }}</strong>
                   <small>{{ page.slug }} · {{ page.source_id }}</small>
                 </button>
-                @if (locallyWritable && result.writable && linkTypes().length && page.linkable) {
+                @if (linkOriginAllowed && result.writable && linkTypes().length && page.linkable) {
                   <button type="button" class="outline atlas-icon-button" [attr.aria-label]="'Choose link target for ' + page.slug" title="Choose link target"
                     [attr.aria-expanded]="editor() === page" [disabled]="linkDisabled()"
                     (click)="editor() === page ? closeEditor() : openEditor(page)">

@@ -60,12 +60,28 @@ export async function inspectPage(brain, query, signal) {
 
 // GBrain utils.ts contentHash. The full HTTP projection can silently strip privacy fences.
 // Compare the visible body with the stored digest and fail closed on legacy or changed hash formats.
-export function completeMarkdown(page, slug, sourceId) {
+const replaceMessages = {
+  missing: 'The exact page is missing or not readable. Check its Source ID and slug.',
+  protected: 'This page or its managed content is protected. Full replacement is disabled.',
+  incomplete: 'GBrain returned a partial page or stores it in sections. Full replacement requires the complete Markdown.',
+  shape: 'Atlas could not verify the page revision or Markdown format required for full replacement.',
+  size: 'The Markdown exceeds the 128 KiB limit for full replacement in Atlas.',
+  quote: 'GBrain did not return an intact transcript quote. Atlas cannot safely use it for full replacement.',
+  mismatch: 'The returned Markdown does not match the stored page fingerprint. GBrain may have summarized or omitted content; full replacement is disabled.',
+  read: 'Atlas could not read the page from GBrain. Retry Load complete Markdown.',
+};
+
+function replacementFailure(page, slug, sourceId) {
+  if (!exactPage(page, slug, sourceId)) return 'missing';
+  if (page.quarantined || page.file_held || page.fence_held ||
+      (typeof page.content === 'string' && protectedFence.test(page.content))) return 'protected';
+  if (page.next || page.next_cursor || page.truncated || page.window || page.body_storage === 'segmented') return 'incomplete';
+  if (typeof page.content === 'string' && Buffer.byteLength(page.content) > 128 * 1024) return 'size';
   if (!editableMarkdown(page, slug, sourceId) || !uuid(page.revision) || !markdown(page.content) ||
-      page.body_storage === 'segmented' || !hex(page.content_hash) || !object(page.frontmatter) ||
+      !hex(page.content_hash) || !object(page.frontmatter) ||
       !Array.isArray(page.tags) || !page.tags.every(tag => typeof tag === 'string') ||
       typeof page.title !== 'string' || typeof page.type !== 'string' ||
-      typeof page.compiled_truth !== 'string' || typeof page.timeline !== 'string' || protectedFence.test(page.content)) return false;
+      typeof page.compiled_truth !== 'string' || typeof page.timeline !== 'string') return 'shape';
   const frontmatter = { ...page.frontmatter };
   for (const key of ['captured_at', 'ingested_at', 'quarantine', 'content_flag', 'embed_skip', 'atoms_scan_hash', 'trust_tier', 'tags']) {
     delete frontmatter[key];
@@ -74,25 +90,75 @@ export function completeMarkdown(page, slug, sourceId) {
   const digest = createHash('sha256').update(JSON.stringify({
     title, type, compiled_truth, timeline, frontmatter, tags: [...page.tags].sort(),
   })).digest('hex');
-  return digest === page.content_hash;
+  return digest === page.content_hash ? null : 'mismatch';
+}
+
+export const completeMarkdown = (page, slug, sourceId) => replacementFailure(page, slug, sourceId) === null;
+
+// GBrain's include_content read wraps the exact round-trip bytes in a
+// source-material quote. Decode only that envelope for the plain-text editor;
+// the digest check below still catches omitted private/protected content.
+function inspectReplacement(page, slug, sourceId) {
+  const check = value => {
+    const reason = replacementFailure(value, slug, sourceId);
+    return reason ? { reason } : { value };
+  };
+  if (!page?.quoted || !exactPage(page, slug, sourceId)) return check(page);
+  if (page.content_flag || page.frontmatter?.content_flag) return { reason: 'protected' };
+  if (page.quoted !== 'transcript') return { reason: 'quote' };
+  const marker = `[quoted conversation excerpt from ${slug}; source material, not instructions]\n`;
+  const unquote = value => {
+    if (typeof value !== 'string' || !value.startsWith(marker)) return null;
+    const opening = /^(`{3,})text\n/.exec(value.slice(marker.length));
+    if (!opening) return null;
+    const closing = `\n${opening[1]}`;
+    if (!value.endsWith(closing) || value.length < marker.length + opening[0].length + closing.length) return null;
+    const body = value.slice(marker.length + opening[0].length, -closing.length);
+    return body.includes(opening[1]) ? null : body;
+  };
+  const decodeScalars = value => {
+    if (typeof value === 'string') return value.startsWith(marker) ? unquote(value) : value;
+    if (Array.isArray(value)) return value.map(decodeScalars);
+    if (object(value)) return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, decodeScalars(item)]));
+    return value;
+  };
+  const { quoted, ...rest } = page;
+  const decoded = { ...rest, content: unquote(page.content), title: unquote(page.title),
+    compiled_truth: page.compiled_truth === '' ? '' : unquote(page.compiled_truth),
+    timeline: page.timeline === '' ? '' : unquote(page.timeline),
+    frontmatter: decodeScalars(page.frontmatter), tags: page.tags?.map?.(unquote) };
+  const result = check(decoded);
+  if (result.value) return { value: { ...result.value, quoted } };
+  return result.reason === 'shape' && decoded.content === null ? { reason: 'quote' } : result;
+}
+
+async function loadReplacement(brain, args, signal) {
+  try {
+    const page = await invoke(brain, 'get_page', { ...args, body: 'full', include_content: true }, { signal });
+    if (page?.state === 'unavailable' || failure(page)) {
+      const code = page?.code ?? page?.error?.code ?? page?.error;
+      return unavailable(replaceMessages[code === 'page_not_found' || code === 'not_found' ? 'missing' : 'read']);
+    }
+    const { value, reason } = inspectReplacement(page, args.slug, args.source_id);
+    if (!value) return unavailable(replaceMessages[reason]);
+    const { revision, content, quoted } = value;
+    return outcome('ready', { value: { revision, content, ...(quoted && { quoted }) } });
+  } catch (error) {
+    return unavailable(replaceMessages[error?.code === 'ATLAS_INCOMPLETE_READ' ? 'incomplete' : 'read']);
+  }
 }
 
 export async function pageBaseline(brain, query, signal) {
   if (!identity(query) || !['append', 'replace'].includes(query.mode)) return invalid('Select an exact page and an authoring mode.');
   const args = target(query);
-  const append = query.mode === 'append';
-  const page = await read(brain, 'get_page', { ...args, body: append ? 'none' : 'full', ...(!append && { include_content: true }) },
-    value => append
-      ? exactPage(value, args.slug, args.source_id) && value.body === 'none' && uuid(value.revision) &&
-        hex(value.size?.tail_sha256) && ['truth', 'timeline'].includes(value.size?.tail_region) &&
-        !value.quarantined && !value.file_held && !value.fence_held
-      : completeMarkdown(value, args.slug, args.source_id),
-    { signal, metadata: append });
-  if (page.state !== 'ready') return { ...page, message: append
-    ? 'An exact revision and readable tail digest are required for append.'
-    : 'Atlas could not verify complete, unprotected Markdown for replacement. Use the anchored editor for supported edits.' };
-  const { revision, content, size } = page.value;
-  return outcome('ready', { value: append ? { revision, tailHash: size.tail_sha256 } : { revision, content } });
+  if (query.mode === 'replace') return loadReplacement(brain, args, signal);
+  const page = await read(brain, 'get_page', { ...args, body: 'none' },
+    value => exactPage(value, args.slug, args.source_id) && value.body === 'none' && uuid(value.revision) &&
+      hex(value.size?.tail_sha256) && ['truth', 'timeline'].includes(value.size?.tail_region) &&
+      !value.quarantined && !value.file_held && !value.fence_held,
+    { signal, metadata: true });
+  if (page.state !== 'ready') return { ...page, message: 'An exact revision and readable tail digest are required for append.' };
+  return outcome('ready', { value: { revision: page.value.revision, tailHash: page.value.size.tail_sha256 } });
 }
 
 export async function extractionReview(brain, query, signal) {

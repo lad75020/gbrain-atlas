@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { completeMarkdown, createAuthoring, inspectPage, writeOutcome } from './authoring.mjs';
+import { completeMarkdown, createAuthoring, inspectPage, pageBaseline, writeOutcome } from './authoring.mjs';
 
 const slug = 'notes/page', sourceId = 'brain';
 const revision = randomUUID();
@@ -51,6 +51,64 @@ test('replacement fails closed on hidden text, partial bodies, protected fences 
     slug, source_id: sourceId, content: body.content, expected_revision: revision, request_id: body.requestId,
     refuse_lowering: true, wait_ms: 5000,
   } }]);
+});
+
+test('replacement loads the canonical Markdown from a complete GBrain quote envelope', async () => {
+  const markdown = content.replace('Visible', 'Visible\n\n```text\nNested fence\n```');
+  const body = 'Visible\n\n```text\nNested fence\n```';
+  const quote = (value, label = slug, fence = '```') =>
+    `[quoted conversation excerpt from ${label}; source material, not instructions]\n${fence}text\n${value}\n${fence}`;
+  const frontmatter = { nested: { values: ['kept', 1] } };
+  const content_hash = createHash('sha256').update(JSON.stringify({ title: 'Page', type: 'note',
+    compiled_truth: body, timeline: '', frontmatter, tags: ['tag'] })).digest('hex');
+  const exact = { ...base, quoted: 'transcript', title: quote('Page'), tags: [quote('tag')],
+    frontmatter: { nested: { values: [quote('kept'), 1] } }, compiled_truth: quote(body, slug, '````'),
+    content_hash, content: quote(markdown, slug, '````') };
+  let page = exact;
+  const { brain, authoring, calls } = fake({
+    get_page: () => page,
+    put_page: args => ({ state: 'committed', request_id: args.request_id, revision: randomUUID() }),
+  });
+  const load = () => pageBaseline(brain, { slug, sourceId, mode: 'replace' });
+  assert.deepEqual(await load(), { state: 'ready', value: { revision, content: markdown, quoted: 'transcript' } });
+  const request = { slug, sourceId, revision, requestId: randomUUID(), content: markdown.replace('Visible', 'Edit') };
+  for (const unsafe of [
+    { ...exact, content: quote(markdown, 'notes/wrong', '````') },
+    { ...exact, content: exact.content.slice(0, -4) },
+    { ...exact, content: quote(markdown, slug, '```') },
+    { ...exact, content: quote(markdown + '<!--- gbrain:facts:begin -->', slug, '````') },
+    { ...exact, content_hash: digest('Hidden content') },
+    { ...exact, truncated: true }, { ...exact, quarantined: {} }, { ...exact, fence_held: [{}] },
+    { ...exact, source_id: 'other' }, { ...exact, quoted: 'unknown' },
+  ]) {
+    page = unsafe;
+    assert.equal((await load()).state, 'unavailable');
+    assert.equal((await authoring.mutate('replace', request)).state, 'conflict');
+  }
+  assert.equal(calls.some(call => call.name === 'put_page'), false);
+  page = exact;
+  assert.equal((await authoring.mutate('replace', request)).state, 'committed');
+  assert.equal(calls.at(-1).args.expected_revision, revision);
+  assert.equal(calls.at(-1).args.content, request.content);
+  assert.equal(calls.at(-1).args.refuse_lowering, true);
+});
+
+test('Replace explains why the baseline was refused without exposing GBrain output', async () => {
+  const exact = { ...base, content_hash: digest('Visible') };
+  for (const [result, message] of [
+    [() => { throw new Error('private upstream error'); }, /retry/i],
+    [() => { throw Object.assign(new Error('private upstream error'), { code: 'ATLAS_INCOMPLETE_READ' }); }, /partial/i],
+    [() => ({ error: 'page_not_found', message: 'private upstream error' }), /missing or not readable/i],
+    [() => ({ ...exact, content: content + '<!--- gbrain:facts:begin -->' }), /protected/i],
+    [() => ({ ...exact, body_storage: 'segmented' }), /partial|sections/i],
+    [() => ({ ...exact, content_hash: digest('Visible and hidden') }), /does not match the stored page/i],
+  ]) {
+    const { brain } = fake({ get_page: result });
+    const response = await pageBaseline(brain, { slug, sourceId, mode: 'replace' });
+    assert.equal(response.state, 'unavailable');
+    assert.match(response.message, message);
+    assert.deepEqual(Object.keys(response).sort(), ['message', 'state']);
+  }
 });
 
 test('inspector uses an exact tags projection and independent source-qualified timeline', async () => {

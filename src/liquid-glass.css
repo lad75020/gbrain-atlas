@@ -51,6 +51,14 @@
   --lg-modal-shadow: 0 24px 48px -12px color-mix(in srgb, var(--accent-ink) 40%, transparent), inset 0 2px 2px #fff, inset 0 -2px 4px color-mix(in srgb, var(--accent-ink) 25%, transparent);
 }
 
+.shell[data-theme] :is(.atlas-tabs button[aria-selected=true], app-job-manager .filters button[aria-pressed=true]) {
+  --active-control-accent: var(--accent-ink, #95dec7);
+  background-color: var(--accent-soft, #203e37);
+  color: var(--active-control-accent);
+  border-color: var(--active-control-accent);
+  font-weight: 650;
+}
+
 @media (forced-colors: none) {
   /* Override component skins, not their layout, typography, or native affordances. */
   .shell[data-theme] :is(button, select, textarea, summary, input:not([type=checkbox],[type=radio],[type=range],[type=color],[type=file],[type=hidden]), .tags .tag, .results):where(:not(atlas-activity .bar)) {
@@ -75,7 +83,7 @@
     --lg-fill: var(--lg-active);
   }
   .shell[data-theme] button:is(.delete-page, .danger) { --lg-fill: var(--lg-danger); }
-  .shell[data-theme='light'] :is(.delete-page, .atlas-tabs button[aria-selected=true]) { color: #233f47; }
+  .shell[data-theme='light'] .delete-page { color: #233f47; }
   /* The extraction switch is an operational state, independent of the chosen accent. */
   .shell[data-theme] .atom-toggle[aria-checked=true] {
     --lg-fill: linear-gradient(160deg, #178365, #085c46);

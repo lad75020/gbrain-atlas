@@ -14,19 +14,20 @@ const stale = row => row.stale === true || row.is_stale === true || row.stale_at
   row.explain?.stale === true || row.embedding_stale === true;
 
 const readableIdentity = row => validGraphSlug(row?.slug) && validSource(row?.source_id);
-function pageTitle(page) {
+export function pageTitle(page) {
   if (page.quoted !== 'transcript' || typeof page.title !== 'string') return page.title;
   const marker = `[quoted conversation excerpt from ${page.slug}; source material, not instructions]\n`;
   if (!page.title.startsWith(marker)) return page.title;
   return /^(`{3,})text\n([\s\S]*)\n\1$/.exec(page.title.slice(marker.length))?.[2];
 }
 
-async function list(call, selectors) {
+async function list(call, selectors, signal) {
   const size = 100;
   const pages = [];
   const seen = new Set();
   for (let offset = 0; ; ) {
-    const rows = await call('list_pages', { sort: 'slug', limit: size, offset, ...selectors }, { strict: true });
+    signal?.throwIfAborted();
+    const rows = await call('list_pages', { sort: 'slug', limit: size, offset, ...selectors }, { strict: true, signal });
     if (!Array.isArray(rows) || rows.length > size) throw new Error('Invalid page listing');
     for (const row of rows) {
       if (!readableIdentity(row) || (selectors.type && row.type !== selectors.type) ||
@@ -43,6 +44,8 @@ async function list(call, selectors) {
     offset += rows.length;
   }
 }
+
+export const listProjectPages = (call, signal) => list(call, { type: 'project' }, signal);
 
 function containsExact(text, value, path = false) {
   if (!value || typeof text !== 'string') return false;

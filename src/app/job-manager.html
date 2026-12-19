@@ -2,9 +2,9 @@
   <h2 id="atlas-jobs-heading">GBrain jobs</h2>
   @if (snapshot(); as data) {
     <div class="counts" aria-label="Queue totals">
-      <span><strong>{{ data.activeCount ?? '—' }}</strong> running</span>
-      <span><strong>{{ data.waitingCount ?? '—' }}</strong> waiting</span>
-      <span><strong>{{ data.stalledCount ?? '—' }}</strong> stalled</span>
+      <span [class.count-running]="(data.activeCount ?? 0) > 0"><strong>{{ data.activeCount ?? '—' }}</strong> running</span>
+      <span [class.count-waiting]="(data.waitingCount ?? 0) > 0"><strong>{{ data.waitingCount ?? '—' }}</strong> waiting</span>
+      <span [class.count-stalled]="(data.stalledCount ?? 0) > 0"><strong>{{ data.stalledCount ?? '—' }}</strong> stalled</span>
     </div>
     <div class="filters" role="group" aria-label="Job views">
       <button type="button" class="outline" [attr.aria-pressed]="view() === 'running'" (click)="view.set('running')">Running</button>

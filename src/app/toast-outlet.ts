@@ -21,7 +21,8 @@ import { Toasts } from './toasts';
       position: fixed;
       inset: 12px auto auto 12px;
       z-index: 1000;
-      inline-size: min(25rem, calc(100vw - 24px));
+      /* Filtered dialogs establish the containing block for fixed descendants. */
+      inline-size: min(25rem, calc(100% - 24px));
       pointer-events: none;
     }
     .toast {

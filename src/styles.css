@@ -17,7 +17,7 @@ button.atlas-icon-button.rings-order[aria-pressed='true'] { color: #a4f3cd; back
 .page-delete-dialog .page-delete-actions button { min-height: 44px; height: auto; padding: .5rem .75rem; white-space: normal; }
 .discovery-candidates .discovery-endpoints button { height: auto; min-height: 36px; max-width: 100%; margin-top: 0; padding-block: .35rem; text-align: start; white-space: normal; }
 
-.shell[data-theme=light] :is(app-settings, app-authoring, app-page-recovery dialog) {
+.shell[data-theme=light] :is(app-settings, app-authoring, .authoring-surface, app-page-recovery dialog) {
   color: #233f47;
   --settings-text: #233f47;
   --settings-surface: #f4faf8;
@@ -26,10 +26,10 @@ button.atlas-icon-button.rings-order[aria-pressed='true'] { color: #a4f3cd; back
   --settings-muted: #385862;
   --settings-error: #8e2c20;
 }
-.shell[data-theme=light] app-authoring {
+.shell[data-theme=light] :is(app-authoring, .authoring-surface) {
   --authoring-panel: var(--accent-panel, #eaf4f1);
   --authoring-accent: var(--accent-ink, #08785b);
-  --authoring-on-accent: #fff;
+  --authoring-on-accent: var(--accent-ink, #142720);
   --authoring-scheme: light;
 }
 

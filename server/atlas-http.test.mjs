@@ -198,11 +198,24 @@ import { existsSync, writeFileSync } from 'node:fs';
 const args = process.argv.slice(2);
 const deletion = ${JSON.stringify(deletionGraph ?? null)};
 if (args[0] === 'eval') {
+  const member = id => ({ chunk_id: id, slug: 'fixture/evidence-' + id, text: 'Fixture evidence ' + id });
+  const findings = (start, length) => Array.from({ length }, (_, i) => ({ a: member(1), b: member(start + i),
+    severity: 'high', verdict: 'contradiction', axis: 'private unscoped judge note' }));
+  if (args.includes('--query')) {
+    await new Promise(resolve => setTimeout(resolve, ${contradiction.projectDelayMs ?? 250}));
+    console.log(JSON.stringify({ schema_version: 1, run_status: 'ok', run_id: new Date().toISOString(), queries_evaluated: 1,
+      per_query: [{ contradictions: findings(2, 22) }] }));
+    process.exit(0);
+  }
   writeFileSync(${JSON.stringify(receipt)}, JSON.stringify(args));
   console.error('private check diagnostics');
+  if (${Boolean(contradiction.noCapturedQueries)}) {
+    console.error('--from-capture: no rows in eval_candidates. Captures are off by default in v0.25.0+.');
+    process.exit(2);
+  }
   await new Promise(resolve => setTimeout(resolve, 350));
-  console.log(${JSON.stringify(JSON.stringify({ schema_version: 1, run_status: 'ok',
-    run_id: contradiction.runId, queries_evaluated: 3, private: 'private check report' }))});
+  console.log(JSON.stringify({ schema_version: 1, run_status: 'ok', run_id: ${JSON.stringify(contradiction.runId ?? null)},
+    queries_evaluated: 3, per_query: [{ contradictions: findings(23, 2) }, { contradictions: [] }, { contradictions: [] }] }));
   process.exit(${contradiction.exitCode ?? 0});
 }
 if (args[0] === 'call' && deletion) {
@@ -300,6 +313,10 @@ process.exitCode = ${repair.exitCode ?? 0};
           return { jsonrpc: '2.0', id, error: { code: -32601, message: 'private upstream error' } };
         }
       } else switch (params.name) {
+        case 'gbrain_sources_list': value = { sources: [{ id: 'brain' }] }; break;
+        case 'gbrain_assemble_evidence': value = { results: args.hits.map(hit => ({ ...hit,
+          chunk_text: 'Fixture evidence ' + hit.chunk_id,
+        })) }; break;
         case 'gbrain_get_brain_identity': value = { engine: 'postgres' }; break;
         case 'gbrain_quarantine_list': value = { count: 0, truncated: false }; break;
         case 'gbrain_get_health': {
@@ -338,7 +355,8 @@ process.exitCode = ${repair.exitCode ?? 0};
         case 'gbrain_list_pages':
           await new Promise(resolve => setTimeout(resolve, 300));
           value = [...(deleted ? [later] : [later, sample]), ...extraPages]
-            .filter(p => !args.updated_after || Date.parse(p.updated_at) > Date.parse(args.updated_after))
+            .filter(p => (!(args.type === 'project' && args.sort === 'slug') || p.type === 'project') &&
+              (!args.updated_after || Date.parse(p.updated_at) > Date.parse(args.updated_after)))
             .slice(args.offset, args.offset + args.limit);
           break;
         case 'gbrain_get_page':
@@ -455,8 +473,9 @@ if (process.argv.includes('--serve-orphans-fixture')) {
   process.once('SIGTERM', stop);
 } else if (process.argv.includes('--serve-jobs-fixture')) {
   let status = 'active';
+  const stalled = process.argv.includes('--with-stalled-job') ? 1 : 0;
   const fixture = await startFixture({ operations: {
-    gbrain_get_job_stats: () => ({ queue_health: { active: Number(status === 'active'), waiting: 2, stalled: 0 } }),
+    gbrain_get_job_stats: () => ({ queue_health: { active: Number(status === 'active'), waiting: 2, stalled } }),
     gbrain_list_jobs: args => args.status && args.status !== status ? [] : [{
       id: 700, name: 'embed', queue: 'default', status, progress: { done: 2, total: 4 },
     }],
@@ -469,9 +488,26 @@ if (process.argv.includes('--serve-orphans-fixture')) {
   process.once('SIGTERM', stop);
 } else if (process.argv.includes('--serve-authoring-fixture')) {
   const runCheck = process.argv.includes('--contradiction-check');
-  const fixture = await startFixture({ operations: authoringFixture({
+  const operations = authoringFixture({
     quotedTitle: true, hasStoredRun: () => !process.argv.includes('--no-stored-run'),
-  }), ...(runCheck && { contradiction: { runId: '2026-12-15T00-00-00.000Z' } }) });
+  });
+  if (process.argv.includes('--json-tree')) {
+    const learned = operations.gbrain_learned;
+    operations.gbrain_learned = args => ({ ...learned(args), conflict_backlog: { nested: ['<b>literal</b>', false] } });
+  }
+  if (runCheck) {
+    const getPage = operations.gbrain_get_page;
+    operations.gbrain_get_page = args => {
+      if (args.source_id !== 'brain' || !/^fixture\/evidence-\d+$/.test(args.slug)) return getPage(args);
+      const body = { title: args.slug, type: 'note', compiled_truth: `Markdown for ${args.slug}`, timeline: '', frontmatter: {}, tags: [] };
+      return { ...body, slug: args.slug, source_id: 'brain', revision: authoringRevision,
+        content: `---\ntitle: ${body.title}\ntype: note\n---\n\n${body.compiled_truth}\n`,
+        content_hash: createHash('sha256').update(JSON.stringify(body)).digest('hex') };
+    };
+  }
+  const fixture = await startFixture({ operations, ...(runCheck && { extraPages: [{ slug: 'projects/fixture', source_id: 'brain', title: 'Fixture', type: 'project' }],
+    contradiction: { runId: '2026-12-15T00-00-00.000Z', projectDelayMs: 3500,
+    noCapturedQueries: process.argv.includes('--no-captured-queries') } }) });
   console.log(fixture.base);
   const stop = () => void fixture.stop().then(() => process.exit(0));
   process.once('SIGINT', stop);
@@ -876,7 +912,14 @@ if (process.argv.includes('--serve-orphans-fixture')) {
 
   test('HTTP contradiction check enforces local confirmation and verifies the scoped fixture report', { timeout: 15_000 }, async t => {
     const runId = '2026-12-15T00-00-00.000Z';
-    const fixture = await startFixture({ operations: evidenceFixture(), contradiction: { runId } });
+    const projects = Array.from({ length: 5 }, (_, i) => ({ slug: `projects/test-${i}`, source_id: 'brain',
+      title: `Fixture ${i}`, type: 'project' }));
+    const fixture = await startFixture({ operations: { ...evidenceFixture(), gbrain_get_page: args =>
+      projects.find(page => page.slug === args.slug && page.source_id === args.source_id) ?? { error: 'page_not_found' },
+    gbrain_list_pages: args => {
+      assert.equal(args.type, 'project');
+      return projects;
+    } }, contradiction: { runId } });
     t.after(fixture.stop);
     const path = '/api/authoring/contradiction-check';
     const status = async () => (await fetch(fixture.base + path)).json();
@@ -908,10 +951,47 @@ if (process.argv.includes('--serve-orphans-fixture')) {
     assert.deepEqual(responses.map(response => response.status).sort(), [202, 409]);
     assert.equal((await status()).state, 'running');
     const result = await until(status, state => state.state === 'verified');
+    assert.equal(result.projectsTotal, 5);
+    assert.equal(result.projectsDone, 5);
+    assert.equal(result.projectsFailed, 0);
     assert.doesNotMatch(JSON.stringify(result), /private|run_id|fake-gbrain/);
     assert.deepEqual(await fixture.submittedArgs(),
       ['eval', 'suspected-contradictions', 'run', '--from-capture', '--limit', '3', '--budget-usd', '0.25', '--json']);
     assert.equal(fixture.calls.filter(call => call.name === 'gbrain_find_contradictions').length, 1);
+    const stored = async (cursor = '') => (await fetch(fixture.base + '/api/authoring/evidence?mode=contradictions' +
+      (cursor && '&cursor=' + encodeURIComponent(cursor)))).json();
+    const first = await stored();
+    assert.equal(first.value.findings.length, 20);
+    assert.equal(first.value.batch.incomplete, false);
+    assert.equal(first.value.findings[0].projects.length, 5);
+    assert.doesNotMatch(JSON.stringify(first), /private unscoped/);
+    const second = await stored(first.value.batch.next);
+    assert.equal(second.value.findings.length, 3);
+    assert.equal(second.value.findings.filter(f => f.captured).length + first.value.findings.filter(f => f.captured).length, 2);
+    assert.equal(second.value.batch.next, null);
+  });
+
+  test('HTTP contradiction check accepts only the exact Atlas HTTPS origin on the tailnet', { timeout: 15_000 }, async t => {
+    const runId = '2026-12-15T00-00-00.000Z';
+    const fixture = await startFixture({ operations: evidenceFixture(), contradiction: { runId } });
+    t.after(fixture.stop);
+    const url = fixture.base + '/api/authoring/contradiction-check';
+    const origin = 'https://mac-studio.tail4d2ab4.ts.net:4318';
+    const post = (body, headers = {}) => new Promise((resolve, reject) => {
+      const req = request(url, { method: 'POST', headers: {
+        Host: new URL(origin).host, Origin: origin, 'Content-Type': 'application/json',
+        'Sec-Fetch-Site': 'same-origin', ...headers,
+      } }, res => { res.resume(); resolve(res.statusCode); });
+      req.on('error', reject);
+      req.end(JSON.stringify(body));
+    });
+    assert.equal(await post({ confirmed: true }, { Origin: 'https://other.tail4d2ab4.ts.net:4318' }), 403);
+    assert.equal(await post({ confirmed: true }, { Host: new URL(fixture.base).host }), 403);
+    assert.equal(await post({ confirmed: true }, { 'Sec-Fetch-Site': 'cross-site' }), 403);
+    assert.equal(await post({}), 400);
+    assert.equal(await fixture.submittedArgs(), null);
+    assert.equal(await post({ confirmed: true }), 202);
+    await until(async () => (await fetch(url)).json(), status => status.state === 'verified');
   });
 
   test('HTTP contradiction check reports failure and guards missing or untrusted CLI', { timeout: 15_000 }, async t => {
@@ -932,6 +1012,20 @@ if (process.argv.includes('--serve-orphans-fixture')) {
       }
       assert.equal(fixture.calls.filter(call => call.name === 'gbrain_find_contradictions').length, 0);
     }
+  });
+
+  test('HTTP contradiction check returns the empty-capture reason without raw diagnostics', async t => {
+    const fixture = await startFixture({ contradiction: { noCapturedQueries: true } });
+    t.after(fixture.stop);
+    const url = fixture.base + '/api/authoring/contradiction-check';
+    const response = await fetch(url, { method: 'POST', headers: {
+      origin: fixture.base, 'content-type': 'application/json',
+    }, body: '{"confirmed":true}' });
+    assert.equal(response.status, 202);
+    const status = await until(async () => (await fetch(url)).json(), status => status.state === 'failed');
+    assert.equal(status.reason, 'no_captured_queries');
+    assert.doesNotMatch(JSON.stringify(status), /private|eval_candidates/);
+    assert.equal(fixture.calls.some(call => call.name === 'gbrain_find_contradictions'), false);
   });
 
   test('WebSocket evidence review exposes bounded evidence without mutation access', { timeout: 15_000 }, async t => {
@@ -1245,6 +1339,29 @@ if (process.argv.includes('--serve-orphans-fixture')) {
     const cursors = [undefined, 'expanded:2', 'expanded:4', 'expanded:6', 'expanded:8'];
     assert.deepEqual(expandedCalls.map(args => args.cursor), [...cursors, ...cursors]);
     assert.equal(fixture.calls.some(call => call.name === 'gbrain_add_link'), false);
+  });
+
+  test('Orphans can link from the exact Atlas HTTPS origin only', { timeout: 15_000 }, async t => {
+    const { operations, concept, target } = orphansFixture();
+    const fixture = await startFixture({ operations });
+    t.after(fixture.stop);
+    const origin = 'https://mac-studio.tail4d2ab4.ts.net:4318';
+    const body = { slug: concept.slug, sourceId: concept.source_id, targetSlug: target.slug,
+      linkType: 'relates_to', requestId: randomUUID() };
+    const post = headers => new Promise((resolve, reject) => {
+      const req = request(fixture.base + '/api/orphans/link', { method: 'POST', headers: {
+        Host: new URL(origin).host, Origin: origin, 'Content-Type': 'application/json',
+        'Sec-Fetch-Site': 'same-origin', ...headers,
+      } }, res => { res.resume(); resolve(res.statusCode); });
+      req.on('error', reject);
+      req.end(JSON.stringify(body));
+    });
+    assert.equal(await post({ Origin: 'https://other.tail4d2ab4.ts.net:4318' }), 403);
+    assert.equal(await post({ Host: new URL(fixture.base).host }), 403);
+    assert.equal(await post({ 'Sec-Fetch-Site': 'same-site' }), 403);
+    assert.equal(fixture.calls.filter(call => call.name === 'gbrain_add_link').length, 0);
+    assert.equal(await post({}), 200);
+    assert.equal(fixture.calls.filter(call => call.name === 'gbrain_add_link').length, 1);
   });
 
   test('Orphans uses all islanded windows, filters slug matches, and reconciles exact writes', { timeout: 15_000 }, async t => {

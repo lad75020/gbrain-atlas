@@ -20,6 +20,7 @@ export interface AuthoringBaseline {
   revision: string;
   content?: string;
   tailHash?: string;
+  quoted?: 'transcript';
 }
 
 export interface BatchPage { slug: string; content: string }
@@ -65,7 +66,7 @@ export interface ExtractionRows {
 
 export type EvidenceMode = 'conflicts' | 'contradictions';
 export type EvidenceQuery = { mode: 'conflicts'; slug: string; sourceId: string } |
-  { mode: 'contradictions'; slug?: string; severity?: string };
+  { mode: 'contradictions'; slug?: string; severity?: string; cursor?: string };
 
 interface EvidenceCitation {
   source_id: string;
@@ -81,6 +82,7 @@ interface EvidenceCitation {
 interface FindingSide {
   source_id: string;
   slug: string;
+  pageLinkUnavailable?: boolean;
   text: string;
   effective_date: string | null;
   effective_date_source: string | null;
@@ -103,7 +105,10 @@ export type EvidenceView = {
   kind: 'contradictions';
   ran_at: string;
   total_visible: number;
-  findings: { verdict: string | null; severity: string; axis: string; a: FindingSide; b: FindingSide }[];
+  findings: { verdict: string | null; severity: string; axis: string | null; a: FindingSide; b: FindingSide;
+    projects?: { title: string; slug: string; sourceId: string }[]; captured?: boolean }[];
+  batch?: { next: string | null; previous: string | null; projectsTotal: number | null; projectsDone: number;
+    projectsOk: number; captured: string; incomplete: boolean; evidenceUnavailable: boolean; storageFailed: boolean };
   truncated: boolean;
 };
 

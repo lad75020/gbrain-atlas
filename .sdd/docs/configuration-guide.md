@@ -11,7 +11,7 @@ Apply these to the Atlas backend process. Atlas reads its environment directly.
 | `ATLAS_DEV_ORIGIN` | With `--angular-dev`, `http://127.0.0.1:4200`; otherwise unset | One exact HTTP IPv4 loopback origin for WS upgrades, subject to the server's origin and host checks. |
 | `ATLAS_SETTINGS_PATH` | `~/.config/gbrain-atlas/settings.json` | Absolute path outside the Atlas worktree. Invalid file/path can prevent startup. |
 | `ATLAS_NOUS_MODEL_WRITES` | Disabled | Exact value `1` opts into allowlisted main-model writes on trusted HTTP. |
-| `ATLAS_GBRAIN_CLI` | Unset | Absolute executable path for atom drain and automatic link/timeline extraction. Independent of graph and model CLI configuration. |
+| `ATLAS_GBRAIN_CLI` | Unset | Absolute executable path for atom drain, automatic link/timeline extraction, and contradiction checks. Independent of graph and model CLI configuration. |
 | `ATLAS_DRAIN_SOURCE_ID` | `brain` | Source for bounded maintenance work. Atom configuration requires 1-32 lowercase alphanumeric/hyphen characters, with alphanumeric ends. |
 | `ATLAS_DRAIN_DAILY_USD` | `2` | Atlas UTC daily budget estimate; cap is floor(budget / 0.30), six by default. Set to match the upstream budget. Invalid budget can disable submissions. |
 | `ATLAS_HERMES_CLI` | Unset | Absolute path to trusted Hermes executable for stale-page repair. |
@@ -31,7 +31,7 @@ Atlas stores Activity counts in `<ATLAS_SETTINGS_PATH>.activity-history.json` (b
 
 ## Build and proxy
 
-Tailscale Serve forwards `https://mac-studio.tail4d2ab4.ts.net:4318` to Atlas on IPv4 loopback. That exact browser origin can use all registered WebSocket operations, including writes; this relies on the tailnet for remote access control. No other remote browser origin is accepted. Direct HTTP write checks and upstream GBrain permissions are unchanged.
+Tailscale Serve forwards `https://mac-studio.tail4d2ab4.ts.net:4318` to Atlas on IPv4 loopback. That exact browser origin can use all registered WebSocket operations, including writes, and can submit same-origin HTTP requests for contradiction checks and Orphans link creation. This relies on the tailnet for remote access control. Confirmation, upstream GBrain permissions, and other direct HTTP write checks are unchanged.
 
 [Angular configuration](../../angular.json) selects production optimization, output hashing and bundle budgets by default; development builds enable source maps. [Dev proxy](../../proxy.conf.json) forwards HTTP `/api` and WS `/api/ws` to port 4318. A different backend port requires matching proxy targets for dev use. The browser's System/Dark/Light choice is saved locally when explicitly selected. Graph and inspector state are session UI state.
 

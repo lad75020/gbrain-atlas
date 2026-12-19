@@ -181,7 +181,7 @@ export function createGBrainClient({ url, trustedMcpUrl, stdio, connectionRemova
         started = performance.now();
         if ((rejectIncomplete || strict) && incompleteResponse(result, allowBodyOmission, name)) {
           outcome = 'incomplete';
-          if (strict) throw new Error('Incomplete GBrain response');
+          if (strict) throw Object.assign(new Error('Incomplete GBrain response'), { code: 'ATLAS_INCOMPLETE_READ' });
           return null;
         }
         let value;

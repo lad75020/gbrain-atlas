@@ -211,6 +211,9 @@
                   </div>
                 }
               }
+              @case ('review') {
+                <div class="atlas-panel authoring-review-panel authoring-surface"><ng-container [ngTemplateOutlet]="authoring.reviewPanel()" /></div>
+              }
               @case ('trash') {
                 <div class="atlas-panel"><ng-container [ngTemplateOutlet]="recovery.trashPanel()" /></div>
               }
