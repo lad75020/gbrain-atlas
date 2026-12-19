@@ -25,4 +25,5 @@
 .tick { align-self: center; font-size: .325rem; white-space: nowrap; }
 .legend { list-style: none; padding: 0; margin: .8rem 0 0; font-size: .75rem; }
 .legend li { display: inline-flex; gap: .35rem; align-items: center; overflow-wrap: anywhere; }
+.legend-count { font-variant-numeric: tabular-nums; }
 .legend i { width: .65rem; height: .65rem; border-radius: 2px; }

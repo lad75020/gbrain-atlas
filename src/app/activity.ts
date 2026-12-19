@@ -23,7 +23,9 @@ export class Activity implements OnInit {
   readonly error = signal('');
   readonly busy = signal(false);
   readonly selected = signal<number | null>(null);
+  readonly hovered = signal<number | null>(null);
   readonly selectedDay = computed(() => this.days()?.[this.selected() ?? -1]);
+  readonly hoveredDay = computed(() => this.days()?.[this.hovered() ?? -1]);
   readonly types = computed(() => [...new Set(this.days()?.flatMap(day => day.counts.map(row => row.type)))].sort());
   readonly peak = computed(() => Math.max(0, ...(this.days() ?? []).map(day => this.total(day))));
 
@@ -42,11 +44,23 @@ export class Activity implements OnInit {
     this.dateSelected.emit(day.date);
   }
 
+  hoverDay(index: number) {
+    if (this.days()?.[index]) this.hovered.set(index);
+  }
+
+  clearHover() { this.hovered.set(null); }
+
+  legendCount(type: string): number | null {
+    const day = this.hoveredDay();
+    return day ? day.counts.find(row => row.type === type)?.count ?? 0 : null;
+  }
+
   load() {
     this.request?.unsubscribe();
     this.busy.set(false);
     this.days.set(null);
     this.selected.set(null);
+    this.hovered.set(null);
     this.error.set('');
     const start = this.start(), end = this.end();
     const span = (Date.parse(end) - Date.parse(start)) / 86_400_000;

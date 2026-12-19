@@ -79,7 +79,7 @@ async function freshBacklog(read, sourceId, signal) {
 
 export function createAtomDrain(call, {
   cli, sourceId = 'brain', budget, trustedMcp, execute = executeFile, now = Date.now,
-  interlock = createDrainInterlock(), invalidateHealth = () => {}, onChange = () => {}, links,
+  interlock = createDrainInterlock(), invalidateHealth = () => {}, onChange = () => {}, onGraphMutation = () => {}, links,
   schedule = (fn, delay) => setTimeout(fn, delay).unref(), cancel = clearTimeout,
 } = {}) {
   let tracked;
@@ -223,6 +223,8 @@ export function createAtomDrain(call, {
       if (auto !== session) return;
       if (linkBacklog === null) return stop('Atlas could not verify the remaining link backlog.');
       if (linkBacklog >= before) return stop('The link extraction batch made no verified backlog progress.');
+      onGraphMutation();
+      onChange();
       session.preferLinks = false;
       if (linkBacklog === 0 && atomBacklog === 0) return stop('No atom or link extraction work remains for the configured source.');
     } finally {
@@ -308,6 +310,10 @@ export function createAtomDrain(call, {
     // atom count can include transcripts, so it cannot prove page progress.
     const progressed = result && count(result.remaining) && count(result.batches) &&
       result.batches > 0 && result.remaining < session.before;
+    if (progressed) {
+      onGraphMutation();
+      onChange();
+    }
     if (fresh.target > 0 && result && fresh.target >= session.before && !progressed) {
       return stop('The atom extraction batch made no verified page backlog progress.');
     }

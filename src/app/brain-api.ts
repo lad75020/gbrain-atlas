@@ -47,6 +47,9 @@ export class BrainApi {
   saveModel(model: string) {
     return this.socket.call<{ current: string }>('settings.model.save', undefined, { model }, 30_000);
   }
+  graphMutations() {
+    return this.socket.subscribe<{ instance: string; revision: number } | null>('graph-mutations', null);
+  }
   operationsHealth() {
     return this.socket.subscribe<OperationsHealthReport | null>('health', null);
   }

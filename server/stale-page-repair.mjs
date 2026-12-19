@@ -61,7 +61,7 @@ function runHermes(spawn, cli, env, runtimeMs, shutdown) {
 }
 
 export function createStalePageRepair(call, {
-  cli, home, trustedMcp, invalidateHealth = () => {}, onChange = () => {}, spawn = spawnProcess,
+  cli, home, trustedMcp, invalidateHealth = () => {}, onChange = () => {}, onGraphMutation = () => {}, spawn = spawnProcess,
   deadlineMs = 8000, runtimeMs = 600000, interlock = createDrainInterlock(),
 } = {}) {
   const configured = trustedMcp === true && absolutePath(cli) && (home === undefined || absolutePath(home));
@@ -90,6 +90,10 @@ export function createStalePageRepair(call, {
     onChange();
     invalidateHealth();
     const remaining = await staleCount();
+    if (process === 'exited' && remaining !== null) {
+      onGraphMutation();
+      onChange();
+    }
     state = { attempt, phase: 'finished', process, remaining };
     onChange();
     invalidateHealth();

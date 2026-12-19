@@ -134,10 +134,15 @@ const summary = page => {
   return { slug, source_id, title: typeof title === 'string' ? title : slug, type };
 };
 
-export function createProjectDiscovery(onChange = () => {}) {
+export function createProjectDiscovery(onChange = () => {}, onGraphMutation = () => {}) {
   let scan;
   let reviewing = false;
   let expiry;
+
+  function linked(candidate, result) {
+    if (result.state === 'linked' && candidate.state !== 'linked') onGraphMutation();
+    Object.assign(candidate, result);
+  }
 
   function current() {
     if (scan?.expiresAt <= Date.now() && !reviewing) scan = undefined;
@@ -232,7 +237,7 @@ export function createProjectDiscovery(onChange = () => {}) {
             const eligible = [...run.candidates.values()].filter(candidate =>
               candidate.state === 'review' && candidate.strong && projectMatches.get(identity(candidate.from)) === 1);
             for (const candidate of eligible) {
-              Object.assign(candidate, await linkCandidate(call, candidate));
+              linked(candidate, await linkCandidate(call, candidate));
             }
           }
           run.state = partial || [...run.candidates.values()].some(candidate => candidate.state === 'unverified') ? 'partial' : 'done';
@@ -264,7 +269,7 @@ export function createProjectDiscovery(onChange = () => {}) {
       if (candidate.state !== 'review') return { status: 200, body: candidate };
       reviewing = true;
       try {
-        Object.assign(candidate, await linkCandidate(call, candidate));
+        linked(candidate, await linkCandidate(call, candidate));
       } finally {
         reviewing = false;
         onChange();

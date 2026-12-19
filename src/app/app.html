@@ -249,11 +249,11 @@
         </div>
       }
       <ng-template #graphRefresh>
-        <button type="button" class="outline atlas-icon-button" aria-label="Refresh graph" title="Refresh graph" (click)="load()" [disabled]="loading()">
+        <button type="button" class="outline atlas-icon-button" aria-label="Refresh graph" title="Refresh graph and clear cached graph data" (click)="refreshGraph()" [disabled]="loading()">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10a8 8 0 1 0-2 8M20 4v6h-6" /></svg>
         </button>
       </ng-template>
-      @if (error()) { <div class="alert" role="alert">{{ error() }} <button (click)="load()">Retry</button></div> }
+      @if (error()) { <div class="alert" role="alert">{{ error() }} <button (click)="retryGraph()">Retry</button></div> }
       @if (loadingRemaining()) { <div class="graph-status" role="status"><span class="spinner" aria-hidden="true"></span> Loading the rest of the pages…</div> }
       @if (linksLoading()) { <div class="graph-status" role="status"><span class="spinner" aria-hidden="true"></span> {{ graphView() === 'exact' ? 'Loading the complete graph…' : 'Loading connections… You can keep exploring pages.' }}</div> }
       @if (linksError()) { <div class="alert" role="status">{{ linksError() }} <button (click)="retryLinks()">Retry links</button></div> }

@@ -445,6 +445,16 @@ function mountLinkInspector(fetch) {
     connectionIndex: signal(0),
     connections: signal(null),
     history: signal({ entries: [], cursor: -1 }),
+    ringCache: { invalidate() {}, async clear() {} },
+    loadGeneration: 0,
+    graphRequest: undefined,
+    linkRequest: undefined,
+    load: async () => {},
+    graphView: signal('exact'),
+    type: signal('All pages'),
+    exactRange: {},
+    graphMutationRevision: 0,
+    graphMutationInstance: 'fixture',
   });
   const listeners = {};
   const tag = appTemplate.match(/<app-orphans\b([\s\S]*?)\/>/)?.[1] ?? '';

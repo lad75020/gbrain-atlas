@@ -21,6 +21,7 @@ import { historyTarget, recordPage, replayPage, type InspectorHistory } from './
 import { inspectorTitle } from './inspector-title';
 import { createNodeColors } from './node-colors';
 import { connectionRemovalLabel, removeConnection } from './connection-removal';
+import { RingCache, ringCacheKey, validCachedGraph } from './ring-cache';
 import type { ConnectionNode, DateField, Detail, DiscoveryScan, Graph, Link, LiteralCoverage, MalformedReport, PageTarget, RankedHubs, SearchMode, SearchResult, TrashItem, UpdateRange } from './models';
 
 type ThemePreference = 'system' | 'dark' | 'light';
@@ -95,8 +96,8 @@ export class App implements OnInit {
   private connectionDetailRefresh?: Subscription;
 
   readonly tabs = ATLAS_TABS;
-  readonly activeTab = signal<AtlasTab>('exact');
-  readonly focusedTab = signal<AtlasTab>('exact');
+  readonly activeTab = signal<AtlasTab>('activity');
+  readonly focusedTab = signal<AtlasTab>('activity');
   private readonly recovery = viewChild.required(PageRecovery);
   private readonly orphans = viewChild(Orphans);
   private readonly inspector = viewChild.required<ElementRef<HTMLElement>>('inspector');
@@ -113,7 +114,10 @@ export class App implements OnInit {
   readonly autoDiscovery = signal(false);
   private discoveryRequest?: Subscription;
   private requestedDiscoveryId?: string;
+  private discoveryScanId?: string;
   private discoverySubscription?: Subscription;
+  private graphMutationRevision = 0;
+  private graphMutationInstance = '';
   private readonly nodeColors = createNodeColors();
   readonly typeColor = (type: string): string => this.nodeColors.get(type);
   readonly registerActivityTypes = (types: string[]) => this.nodeColors.register(types);
@@ -183,6 +187,8 @@ export class App implements OnInit {
   private detailRequest?: Subscription;
   private exactRange: UpdateRange = {};
   private activeFilter: { type: string; range: UpdateRange } = { type: 'All pages', range: {} };
+  private readonly ringCache = new RingCache();
+  private loadGeneration = 0;
   private readonly linksLoaded = signal(false);
   readonly categories = computed(() => ['All pages', ...this.availableTypes()]);
   readonly shown = computed(() => {
@@ -242,9 +248,45 @@ export class App implements OnInit {
     try { localStorage.setItem(ACCENT_KEY, value); } catch { /* Still apply this session. */ }
   }
 
-  ngOnInit() { this.load(); }
+  ngOnInit() {
+    let initialized = false;
+    const initialize = () => {
+      if (initialized) return;
+      initialized = true;
+      void this.load();
+    };
+    const fallback = setTimeout(initialize, 2000);
+    this.api.graphMutations().subscribe(status => {
+      const revision = status?.revision;
+      const instance = status?.instance;
+      if (revision === undefined || instance === undefined) return;
+      clearTimeout(fallback);
+      if (!this.graphMutationInstance) {
+        this.graphMutationInstance = instance;
+        this.graphMutationRevision = revision;
+      } else if (instance !== this.graphMutationInstance || revision < this.graphMutationRevision) {
+        this.graphMutationInstance = instance;
+        this.graphMutationRevision = revision;
+        void this.reloadAfterMutation();
+      } else if (revision !== this.graphMutationRevision) {
+        this.graphMutationRevision = revision;
+        void this.reloadAfterMutation();
+      }
+      initialize();
+    }, initialize);
+  }
 
-  load() {
+  async refreshGraph() {
+    const generation = ++this.loadGeneration;
+    this.graphRequest?.unsubscribe();
+    this.linkRequest?.unsubscribe();
+    this.ringCache.invalidate();
+    await this.ringCache.clear();
+    if (generation === this.loadGeneration) await this.load(true);
+  }
+
+  async load(bypassCache = false): Promise<void> {
+    const generation = ++this.loadGeneration;
     this.graphRequest?.unsubscribe();
     this.linkRequest?.unsubscribe();
     this.linksLoaded.set(false); this.linksLoading.set(false); this.linksError.set('');
@@ -254,14 +296,35 @@ export class App implements OnInit {
     if (this.graphView() === 'exact' && !this.dateError()) {
       this.exactRange = { start: this.startDate(), end: this.endDate(), field: this.dateField() };
     }
-    const range = this.graphView() === 'exact' ? this.exactRange : {};
+    const range: UpdateRange = { ...(this.graphView() === 'exact' ? this.exactRange : { field: 'updated' }) };
+    const buffered = this.graphView() === 'exact';
+    const cacheKey = ringCacheKey(type, range);
+    const mutationContext = {
+      instance: this.graphMutationInstance,
+      revision: this.graphMutationRevision,
+    };
+    if (!bypassCache) {
+      const cached = await this.ringCache.read(cacheKey);
+      if (generation !== this.loadGeneration) return;
+      const graph = cached && validCachedGraph(cached);
+      if (graph && mutationContext.instance && cached.instance === mutationContext.instance &&
+          (cached.revision ?? 0) >= mutationContext.revision) {
+        this.activeFilter = { type, range };
+        this.graph.set(graph);
+        this.restoreGraphMetadata(graph);
+        this.supportsCreatedDate.set(graph.dateField !== undefined);
+        this.loading.set(false); this.linksLoading.set(false); this.linksLoaded.set(true);
+        return;
+      }
+    }
+    if (generation !== this.loadGeneration) return;
     this.activeFilter = { type, range };
     this.graph.set({ pages: [], links: [], linkErrors: 0 });
-    const buffered = this.graphView() === 'exact';
     if (buffered) this.linksLoading.set(true);
     let pagesDone = false;
     this.graphRequest = this.api.graphStream(type, range).subscribe({
       next: event => {
+        if (generation !== this.loadGeneration) return;
         if (event.kind === 'pages') {
           const types = event.pages.map(page => page.type);
           this.nodeColors.register(types);
@@ -280,6 +343,14 @@ export class App implements OnInit {
         }
       },
       complete: () => {
+        if (generation !== this.loadGeneration) return;
+        const graph = { ...this.graph(), dateField: range.field };
+        this.graph.set(graph);
+        if (graph.linkErrors === 0 && mutationContext.instance &&
+            mutationContext.instance === this.graphMutationInstance &&
+            mutationContext.revision === this.graphMutationRevision) {
+          void this.ringCache.write(cacheKey, graph, mutationContext);
+        }
         if (buffered) {
           this.loading.set(false);
           this.loadingRemaining.set(false);
@@ -287,6 +358,7 @@ export class App implements OnInit {
         this.linksLoaded.set(true); this.linksLoading.set(false);
       },
       error: () => {
+        if (generation !== this.loadGeneration) return;
         if (buffered) {
           this.graph.set({ pages: [], links: [], linkErrors: 0 });
           this.error.set('Could not load the complete graph. Check the local MCP service and retry.');
@@ -297,6 +369,21 @@ export class App implements OnInit {
         this.loading.set(false); this.loadingRemaining.set(false); this.linksLoading.set(false);
       },
     });
+  }
+
+  private restoreGraphMetadata(graph: Graph) {
+    const types = graph.pages.map(page => page.type);
+    this.nodeColors.register(types);
+    this.availableTypes.update(previous => [...new Set([...previous, ...types])]);
+  }
+
+  private async reloadAfterMutation() {
+    this.loadGeneration++;
+    this.graphRequest?.unsubscribe();
+    this.linkRequest?.unsubscribe();
+    this.ringCache.invalidate();
+    await this.ringCache.clear();
+    await this.load(true);
   }
 
   private syncLinks() {
@@ -321,9 +408,23 @@ export class App implements OnInit {
     }
   }
 
-  retryLinks() {
-    if (this.graphView() === 'exact') this.load();
+  async retryGraph() {
+    this.loadGeneration++;
+    this.graphRequest?.unsubscribe();
+    this.linkRequest?.unsubscribe();
+    this.ringCache.invalidate();
+    const range: UpdateRange = this.graphView() === 'exact' ? this.exactRange : { field: 'updated' };
+    await this.ringCache.delete(ringCacheKey(this.type(), range));
+    await this.load(true);
+  }
+
+  async retryLinks() {
+    if (this.graphView() === 'exact') await this.retryGraph();
     else {
+      this.loadGeneration++;
+      this.linkRequest?.unsubscribe();
+      this.ringCache.invalidate();
+      await this.ringCache.delete(ringCacheKey(this.type(), { field: 'updated' }));
       this.linksLoaded.set(false);
       this.syncLinks();
     }
@@ -346,7 +447,7 @@ export class App implements OnInit {
     this.startDate.set(''); this.endDate.set(''); this.clearSelection(); this.load();
   }
 
-  showActivityDate(date: string) {
+  async showActivityDate(date: string) {
     this.startDate.set(date);
     this.endDate.set(date);
     this.dateField.set('created');
@@ -355,12 +456,13 @@ export class App implements OnInit {
     this.focusedTab.set('exact');
     this.scale.set(1);
     this.clearSelection();
-    this.load();
+    const loaded = this.load();
     afterNextRender(() => {
       const tab = document.querySelector<HTMLElement>('#tab-exact');
       tab?.focus({ preventScroll: true });
       tab?.scrollIntoView({ block: 'start' });
     }, { injector: this.injector });
+    await loaded;
   }
 
   private trashSelection?: TrashItem;
@@ -416,6 +518,7 @@ export class App implements OnInit {
     this.editRequest = this.api.savePageMarkdown(target, item.revision, content).subscribe({
       next: () => {
         this.editBusy.set(false);
+        void this.reloadAfterMutation();
         if (this.reviewing() !== target) return;
         this.toasts.success('Page saved. The extraction report reflects the last extraction run.');
         this.select(target.slug, target.sourceId, true);
@@ -519,7 +622,7 @@ export class App implements OnInit {
   }
 
   authoringChanged(target?: PageTarget) {
-    this.load();
+    void this.reloadAfterMutation();
     this.refreshSearch();
     const current = this.detail()?.page;
     if (target && current?.slug === target.slug && current.sourceId === target.sourceId) {
@@ -530,7 +633,7 @@ export class App implements OnInit {
   pageRestored(target: PageTarget) {
     if (this.trashSelection?.slug === target.slug && this.trashSelection.sourceId === target.sourceId) this.clearSelection();
     this.toasts.success('Page restored to GBrain.');
-    this.load();
+    void this.reloadAfterMutation();
     this.refreshSearch();
   }
 
@@ -587,7 +690,7 @@ export class App implements OnInit {
           this.toasts.success(result ? `${removed.length} ${removed.length === 1 ? 'page' : 'pages'} moved to Trash.` : 'Page deleted from GBrain.');
         }
         this.loading.set(false); this.loadingRemaining.set(false); this.linksLoading.set(false);
-        this.load();
+        void this.reloadAfterMutation();
       },
       error: response => {
         this.deleting.set(false);
@@ -705,8 +808,8 @@ export class App implements OnInit {
       if (this.graphView() !== tab) {
         this.graphView.set(tab);
         this.scale.set(1);
-        this.load();
       }
+      this.load();
     } else if (tab === 'ranked') this.loadRanked();
     else if (tab === 'discovery') this.openDiscovery();
     else if (tab === 'trash') this.recovery().openTrash();
@@ -784,7 +887,7 @@ export class App implements OnInit {
       else this.toasts.error(outcome.message);
       if (!outcome.refresh) return;
       this.reloadConnections();
-      this.load();
+      void this.reloadAfterMutation();
       if (this.activeTab() === 'ranked') this.loadRanked();
       this.orphans()?.refresh();
       const current = this.detail();
@@ -804,6 +907,7 @@ export class App implements OnInit {
   }
 
   orphanLinkVerified({ from, to }: { from: PageTarget; to: PageTarget }) {
+    void this.reloadAfterMutation();
     const detail = this.detail();
     if (!detail || detail.deletedAt || this.detailLoading()) return;
     const { slug, sourceId } = detail.page;
@@ -899,6 +1003,7 @@ export class App implements OnInit {
     this.discoveryRequest = this.api.startDiscovery(this.autoDiscovery()).subscribe({
       next: result => {
         this.requestedDiscoveryId = result.id;
+        this.discoveryScanId = result.id;
         this.updateDiscovery(result);
         this.discoveryBusy.set(false);
         if (this.activeTab() === 'discovery' || this.requestedDiscoveryId) this.loadDiscovery(0);
@@ -913,8 +1018,9 @@ export class App implements OnInit {
 
   private updateDiscovery(scan: DiscoveryScan | null) {
     this.discoveryScan.set(scan);
-    if (!scan || scan.id !== this.requestedDiscoveryId || scan.state === 'running') return;
-    this.requestedDiscoveryId = undefined;
+    if (!scan || scan.state === 'running') return;
+    if (scan.id === this.requestedDiscoveryId) this.requestedDiscoveryId = undefined;
+    else if (scan.id !== this.discoveryScanId) return;
     if (this.activeTab() !== 'discovery') this.discoverySubscription?.unsubscribe();
     if (scan.state === 'done') this.toasts.success(`Scan complete. ${scan.count} candidates.`);
     else this.toasts.error(scan.state === 'partial' ? 'Discovery finished with partial results.' : 'Discovery failed while reading the project or page inventory.');

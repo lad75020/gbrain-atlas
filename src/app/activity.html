@@ -24,7 +24,9 @@
           @for (day of rows; track day.date; let i = $index) {
             <div class="day">
               <button type="button" class="bar" [attr.aria-label]="dayLabel(day)" [title]="dayLabel(day)"
-                [attr.aria-pressed]="selected() === i" (click)="selectDay(i)">
+                [attr.aria-pressed]="selected() === i" (click)="selectDay(i)"
+                (pointerenter)="hoverDay(i)" (pointerleave)="clearHover()"
+                (focus)="hoverDay(i)" (blur)="clearHover()">
                 @for (part of day.counts; track part.type) {
                   <span aria-hidden="true" [style.background]="typeColor()(part.type)" [style.height.%]="100 * part.count / peak()"></span>
                 }
@@ -37,7 +39,9 @@
     </div>
     @if (types().length) {
       <ul class="legend" aria-label="Page types">
-        @for (type of types(); track type) { <li><i aria-hidden="true" [style.background]="typeColor()(type)"></i>{{ type }}</li> }
+        @for (type of types(); track type) {
+          <li><i aria-hidden="true" [style.background]="typeColor()(type)"></i>{{ type }}@if (legendCount(type) !== null) {<strong class="legend-count"> {{ legendCount(type) }}</strong>}</li>
+        }
       </ul>
     }
     @if (selectedDay(); as day) { <p class="day-detail" role="status">{{ dayLabel(day) }}</p> }

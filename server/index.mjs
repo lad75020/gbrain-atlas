@@ -71,6 +71,12 @@ const invalidateHealth = () => {
 };
 
 let settings, graph, readActivity;
+const graphMutationInstance = randomUUID();
+let graphMutationRevision = 0;
+const graphMutated = () => {
+  graphMutationRevision++;
+  changed('graph-mutations');
+};
 const graphRoute = fn => route(async (req, res) => {
   const controller = new AbortController();
   const abort = () => controller.abort();
@@ -97,6 +103,10 @@ operation('health', 'get', '/api/health', brainRoute(async (_req, res, { call })
   const stats = await call('get_stats');
   res.json({ connected: true, stats });
 }));
+
+operation('graph-mutations.read', 'get', '/api/graph/mutations', (_req, res) => {
+  res.json({ instance: graphMutationInstance, revision: graphMutationRevision });
+});
 
 operation('operations.health', 'get', '/api/health/operations', brainRoute(async (_req, res, { health }) => {
   res.json(await health());
@@ -348,14 +358,20 @@ operation('orphans.targets', 'get', '/api/orphans/targets', orphanRead(async (re
 app.post('/api/orphans/link', requireLocalWrite, express.json({ limit: '2kb', inflate: false }), httpWrite(async (req, res) => {
   if (!trustedAuthoring) return res.status(403).json({ error: 'Adding orphan links requires trusted loopback GBrain HTTP.' });
   const { status, body } = await linkOrphan(req.body);
-  if (status === 200) invalidateHealth();
+  if (status === 200 && body.state === 'linked') {
+    invalidateHealth();
+    graphMutated();
+  }
   if (!res.destroyed) res.status(status).json(body);
 }), operationError('Invalid orphan link request'));
 
 app.delete('/api/page/connections', requireLocalWrite, express.json({ limit: '4kb', inflate: false }), httpWrite(async (req, res) => {
   if (!trustedAuthoring) return res.status(403).json({ error: 'Connection removal requires trusted loopback GBrain HTTP.' });
   const { status, body } = await removeConnection(req.body);
-  if (body.state === 'removed' || body.state === 'unverified') invalidateHealth();
+  if (body.state === 'removed') {
+    invalidateHealth();
+    graphMutated();
+  } else if (body.state === 'unverified') invalidateHealth();
   if (!res.destroyed) res.status(status).json(body);
 }), operationError('Invalid connection removal request'));
 
@@ -411,7 +427,10 @@ for (const [action, path] of Object.entries({
     const result = action === 'baseline' ? await pageBaseline(http, req.body, req.signal)
       : action === 'learned' ? await learnedReview(http, req.body)
       : await authoring.mutate(action, req.body, req.signal);
-    if (['committed', 'partial', 'pending', 'kept', 'undone', 'answered'].includes(result.state)) invalidateHealth();
+    if (['committed', 'partial'].includes(result.state)) {
+      invalidateHealth();
+      graphMutated();
+    } else if (['pending', 'kept', 'undone', 'answered'].includes(result.state)) invalidateHealth();
     res.json(result);
   }), operationError('Invalid authoring request'));
 }
@@ -537,6 +556,7 @@ operation('page.markdown.save', 'put', '/api/page/markdown', { middleware: [requ
   const after = await call('get_page', { ...target, ...markdownRead });
   if (!editableMarkdown(after, slug, sourceId) || after.revision !== committedRevision || after.content !== content) throw new Error('GBrain edit could not be verified');
   invalidateHealth();
+  graphMutated();
   res.sendStatus(204);
 }), operationError('Invalid page edit request'));
 
@@ -561,6 +581,7 @@ operation('trash.restore', 'post', '/api/trash/restore', { middleware: [requireL
     throw new Error('Restore readback failed');
   }
   invalidateHealth();
+  graphMutated();
   res.sendStatus(204);
 }));
 
@@ -598,7 +619,10 @@ operation('page.delete', 'delete', '/api/page', { middleware: [requireLocalWrite
       try { result = await deleteExclusivePages(call, deletionRead, target, revision, confirmation, AbortSignal.timeout(270_000)); }
       catch { return res.status(409).json({ error: 'The page or its links changed or could not be verified. Open the delete preview again.' }); }
       if (!result) return res.status(409).json({ error: 'The linked pages changed. Open the delete preview again.' });
-      invalidateHealth();
+      if (result.state === 'deleted' || result.deleted?.length) {
+        invalidateHealth();
+        graphMutated();
+      }
       return res.json(result);
     }
     const matches = page => page?.slug === slug && page.source_id === sourceId && !page.resolved_slug;
@@ -608,6 +632,7 @@ operation('page.delete', 'delete', '/api/page', { middleware: [requireLocalWrite
     if (!matches(before) || before.revision !== revision) return res.status(409).json({ error: 'The page changed. Reopen it before deleting.' });
     await softDeletePage(call, target, revision);
     invalidateHealth();
+    graphMutated();
     res.sendStatus(204);
   } finally { deletionInProgress = false; }
 }));
@@ -689,7 +714,7 @@ app.use((error, _req, res, _next) => {
 export function startAtlas({ trustedOperationsMcpUrl = defaultMcpUrl, stdio, graphStdio, executeModel, readTrashLinkCounts, reviewTrash } = {}) {
   graph = createGraphStdioPool(graphStdio);
   readActivity = createActivityHistory(`${settingsPath(process.env.ATLAS_SETTINGS_PATH)}.activity-history.json`);
-  discovery = createProjectDiscovery(() => changed('discovery'));
+  discovery = createProjectDiscovery(() => changed('discovery'), graphMutated);
   const url = configuredMcpUrl();
   const trustedMcp = /^http:\/\/127\.0\.0\.1:\d{1,5}\/mcp$/.test(trustedOperationsMcpUrl) &&
     url === trustedOperationsMcpUrl;
@@ -723,12 +748,14 @@ export function startAtlas({ trustedOperationsMcpUrl = defaultMcpUrl, stdio, gra
     links: createLinkExtraction(process.env.ATLAS_GBRAIN_CLI, process.env.ATLAS_DRAIN_SOURCE_ID),
     budget: process.env.ATLAS_DRAIN_DAILY_USD,
     trustedMcp, interlock, invalidateHealth, onChange: () => changed('drain'),
+    onGraphMutation: graphMutated,
   });
   stalePageRepair = createStalePageRepair(http.call, {
     cli: process.env.ATLAS_HERMES_CLI,
     home: process.env.ATLAS_HERMES_HOME,
     trustedMcp, interlock,
     invalidateHealth, onChange: () => changed('repair'),
+    onGraphMutation: graphMutated,
   });
   const host = '127.0.0.1';
   const port = Number(process.env.PORT || 4318);
@@ -740,6 +767,7 @@ export function startAtlas({ trustedOperationsMcpUrl = defaultMcpUrl, stdio, gra
     jobs: { operation: 'jobs.read', refresh: 2000, fixedCadence: true },
     repair: { operation: 'operations.repair' },
     discovery: { operation: 'discovery.read', paginated: true },
+    'graph-mutations': { operation: 'graph-mutations.read' },
   });
   const closeSocket = attachWebSocket(server, operations, topics, process.env.ATLAS_DEV_ORIGIN ?? (process.argv.includes('--angular-dev') ? 'http://127.0.0.1:4200' : undefined));
   let stopping = false;
