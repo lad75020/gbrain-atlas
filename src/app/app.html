@@ -255,7 +255,7 @@
       </ng-template>
       @if (error()) { <div class="alert" role="alert">{{ error() }} <button (click)="load()">Retry</button></div> }
       @if (loadingRemaining()) { <div class="graph-status" role="status"><span class="spinner" aria-hidden="true"></span> Loading the rest of the pages…</div> }
-      @if (linksLoading()) { <div class="graph-status" role="status"><span class="spinner" aria-hidden="true"></span> Loading connections… You can keep exploring pages.</div> }
+      @if (linksLoading()) { <div class="graph-status" role="status"><span class="spinner" aria-hidden="true"></span> {{ graphView() === 'exact' ? 'Loading the complete graph…' : 'Loading connections… You can keep exploring pages.' }}</div> }
       @if (linksError()) { <div class="alert" role="status">{{ linksError() }} <button (click)="retryLinks()">Retry links</button></div> }
       @if (graph().linkErrors && !linksLoading() && !linksError()) { <div class="alert" role="status">{{ graph().linkErrors }} page link lookups failed; this graph may be incomplete. <button (click)="retryLinks()">Retry links</button></div> }
       @if (activeTab() === 'galaxy') {
@@ -264,7 +264,7 @@
         @else if (!error()) { <p>No pages in this view. Try another page type.</p> }
       } @else {
       <div class="canvas-wrap">
-        <div class="canvas-top"><div class="canvas-label"><span class="pulse"></span> LIVE GRAPH <span class="canvas-meta">· {{ layout().nodes.length }} NODES · {{ layout().edges.length }} LINKS</span></div><div class="canvas-actions"><button (click)="toggleLinkedPages()" [attr.aria-pressed]="linksOnly()" [class.active]="linksOnly()">Linked pages</button><button (click)="toggleAllLinks()" [attr.aria-pressed]="showAllLinks()" [class.active]="showAllLinks()">Show all links</button><button (click)="reset()">Reset view</button>@if (selected()) { <button (click)="focus()">Focus neighborhood</button> }</div></div>
+        <div class="canvas-top"><div class="canvas-label"><span class="pulse"></span> LIVE GRAPH <span class="canvas-meta">· {{ graph().pages.length }} NODES · {{ graph().links.length }} LINKS</span></div><div class="canvas-actions"><button (click)="toggleLinkedPages()" [attr.aria-pressed]="linksOnly()" [class.active]="linksOnly()">Linked pages</button><button (click)="toggleAllLinks()" [attr.aria-pressed]="showAllLinks()" [class.active]="showAllLinks()">Show all links</button><button (click)="reset()">Reset view</button>@if (selected()) { <button (click)="focus()">Focus neighborhood</button> }</div></div>
         @if (loading()) { <div class="canvas-state" role="status"><span class="spinner" aria-hidden="true"></span> Loading pages…</div> }
         @else if (!shown().pages.length) { <div class="canvas-state">No pages in this view. {{ graphView() === 'exact' ? 'Try another date range or page type.' : 'Try another page type.' }}</div> }
         @else {

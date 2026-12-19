@@ -33,6 +33,65 @@ test('crowded equal-degree pages fill closely spaced rings from their preferred 
   assert.deepEqual(arrangeGraph(all, links, links).nodes.map(({ x, y }) => [x, y]), nodes.map(({ x, y }) => [x, y]));
 });
 
+test('linked equal-degree nodes are ordered to shorten links without changing their rings', () => {
+  const all = pages(...Array.from({ length: 12 }, (_, i) => `linked-${i}`));
+  const links = Array.from({ length: 6 }, (_, i) => link(`linked-${2 * i}`, `linked-${2 * i + 1}`));
+  const { nodes } = arrangeGraph(all, links, links);
+  const byId = Object.fromEntries(nodes.map(node => [node.id, node]));
+  const totalLength = links.reduce((total, edge) => total + distance(byId[edge.from], byId[edge.to]), 0);
+  assert.ok(totalLength < 650, `expected shorter linked-node placement, got ${totalLength}`);
+  assert.deepEqual(radiiOf(nodes), [35, 85]);
+  assertHitAreasSeparated(nodes);
+  assert.deepEqual(arrangeGraph(all, links, links).nodes.map(({ x, y }) => [x, y]), nodes.map(({ x, y }) => [x, y]));
+});
+
+test('link shortening preserves overflow ring geometry and hidden-link degree priority', () => {
+  const all = pages(...Array.from({ length: 64 }, (_, i) => `overflow-${i}`));
+  const links = Array.from({ length: 32 }, (_, i) => link(`overflow-${2 * i}`, `overflow-${2 * i + 1}`));
+  const { nodes, edges } = arrangeGraph(all, links, []);
+  assert.equal(edges.length, 0);
+  assert.deepEqual(radiiOf(nodes), [35, 85, 135, 185, 235]);
+  assertHitAreasSeparated(nodes);
+  assert.deepEqual(arrangeGraph(all, links, []).nodes.map(({ x, y }) => [x, y]), nodes.map(({ x, y }) => [x, y]));
+});
+
+test('cross-ring links are included when minimizing total link length', () => {
+  const all = pages(...Array.from({ length: 8 }, (_, i) => `cross-${i}`));
+  const pairs = [[0,4],[0,5],[1,4],[1,6],[2,3],[2,6],[5,6]];
+  const links = pairs.map(([a, b]) => link(`cross-${a}`, `cross-${b}`));
+  const { nodes } = arrangeGraph(all, links, links);
+  const byId = Object.fromEntries(nodes.map(node => [node.id, node]));
+  const totalLength = links.reduce((total, edge) => total + distance(byId[edge.from], byId[edge.to]), 0);
+  assert.ok(totalLength <= 678.7217193643475 + 1e-8, `expected no regression from 678.72, got ${totalLength}`);
+  assert.deepEqual(nodes.map(node => Number(centerDistance(node).toFixed(8))),
+    [85.5, 85.5, 85.5, 155, 85.5, 85.5, 25, 185]);
+  assert.deepEqual(radiiOf(nodes), [25, 85.5, 155, 185]);
+  assertHitAreasSeparated(nodes);
+  assert.deepEqual(arrangeGraph(all, links, links).nodes.map(({ x, y }) => [x, y]), nodes.map(({ x, y }) => [x, y]));
+});
+
+test('two-node rings can swap when it shortens cross-ring links', () => {
+  const all = pages('path-0', 'path-1', 'path-2', 'path-3');
+  const links = [link('path-0', 'path-1'), link('path-1', 'path-2'), link('path-2', 'path-3')];
+  const { nodes } = arrangeGraph(all, links, links);
+  const byId = Object.fromEntries(nodes.map(node => [node.id, node]));
+  const totalLength = links.reduce((total, edge) => total + distance(byId[edge.from], byId[edge.to]), 0);
+  assert.ok(totalLength <= 319.4811 + 1e-4, `expected two-node swap to shorten links, got ${totalLength}`);
+  assert.deepEqual(nodes.map(node => Number(centerDistance(node).toFixed(8))), [155, 25, 25, 155]);
+  assertHitAreasSeparated(nodes);
+});
+
+test('a large sparse cycle has bounded layout work', () => {
+  const all = pages(...Array.from({ length: 2048 }, (_, i) => `large-${i}`));
+  const links = all.map((page, i) => link(page.slug, all[(i + 1) % all.length].slug));
+  const start = performance.now();
+  const { nodes } = arrangeGraph(all, links, links);
+  const elapsed = performance.now() - start;
+  assert.equal(nodes.length, all.length);
+  assert.ok(elapsed < 5000, `expected bounded layout work, got ${elapsed.toFixed(1)}ms`);
+  assert.ok(nodes.every(node => Number.isFinite(node.x) && Number.isFinite(node.y)));
+});
+
 test('sparse isolated pages start at the minimum or just outside the connected extent', () => {
   const onlyIsolated = arrangeGraph(pages('one', 'two'), [], []);
   assert.deepEqual(radiiOf(onlyIsolated.nodes), [100]);

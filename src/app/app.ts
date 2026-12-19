@@ -200,6 +200,9 @@ export class App implements OnInit {
     return { pages, links: links.filter(l => visible.has(l.from) && visible.has(l.to)) };
   });
   readonly layout = computed(() => {
+    if (this.graphView() === 'exact' && !this.linksLoaded()) {
+      return { nodes: [], edges: [], width: 1000, height: 680, viewBox: '0 0 1000 680' };
+    }
     const { pages, links } = this.shown();
     const knownLinks = this.graph().links;
     return arrangeGraph(pages, knownLinks.length ? knownLinks : links, links, this.mostLinksOutside());
@@ -254,6 +257,8 @@ export class App implements OnInit {
     const range = this.graphView() === 'exact' ? this.exactRange : {};
     this.activeFilter = { type, range };
     this.graph.set({ pages: [], links: [], linkErrors: 0 });
+    const buffered = this.graphView() === 'exact';
+    if (buffered) this.linksLoading.set(true);
     let pagesDone = false;
     this.graphRequest = this.api.graphStream(type, range).subscribe({
       next: event => {
@@ -262,21 +267,30 @@ export class App implements OnInit {
           this.nodeColors.register(types);
           this.availableTypes.update(previous => [...new Set([...previous, ...types])]);
           this.graph.update(graph => ({ ...graph, pages: [...graph.pages, ...event.pages] }));
-          this.loading.set(false); this.loadingRemaining.set(true);
+          if (!buffered) { this.loading.set(false); this.loadingRemaining.set(true); }
         } else if (event.kind === 'pages-done') {
           pagesDone = true;
           this.supportsCreatedDate.set(event.dateField !== undefined);
-          this.loading.set(false); this.loadingRemaining.set(false);
-          this.linksLoading.set(this.graph().pages.length > 0);
+          if (!buffered) {
+            this.loading.set(false); this.loadingRemaining.set(false);
+            this.linksLoading.set(this.graph().pages.length > 0);
+          }
         } else {
           this.appendLinks(event.links, event.linkErrors);
         }
       },
       complete: () => {
+        if (buffered) {
+          this.loading.set(false);
+          this.loadingRemaining.set(false);
+        }
         this.linksLoaded.set(true); this.linksLoading.set(false);
       },
       error: () => {
-        if (pagesDone) this.linksError.set('Could not load all connections. Pages are still available.');
+        if (buffered) {
+          this.graph.set({ pages: [], links: [], linkErrors: 0 });
+          this.error.set('Could not load the complete graph. Check the local MCP service and retry.');
+        } else if (pagesDone) this.linksError.set('Could not load all connections. Pages are still available.');
         else this.error.set(this.graph().pages.length
           ? 'Could not load the rest of the graph. Pages already loaded are still available.'
           : 'Could not connect to GBrain. Check the local MCP service and retry.');
@@ -307,7 +321,13 @@ export class App implements OnInit {
     }
   }
 
-  retryLinks() { this.linksLoaded.set(false); this.syncLinks(); }
+  retryLinks() {
+    if (this.graphView() === 'exact') this.load();
+    else {
+      this.linksLoaded.set(false);
+      this.syncLinks();
+    }
+  }
 
   setDateField(value: string) {
     if ((value !== 'created' && value !== 'updated') || value === this.dateField()) return;

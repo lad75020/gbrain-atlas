@@ -36,6 +36,68 @@ function placeRings(group: GraphNode[], firstRadius: number, padding: number, st
   return extent;
 }
 
+const MAX_SWAP_PAIRS = 50_000;
+const MAX_EDGE_VISITS = 200_000;
+
+function shortenLinks(nodes: GraphNode[], links: Link[], degree: Map<string, number>) {
+  const byId = new Map(nodes.map(node => [node.id, node]));
+  const edges = links.filter(link => byId.has(link.from) && byId.has(link.to) && link.from !== link.to)
+    .map(link => ({ from: byId.get(link.from)!, to: byId.get(link.to)! }));
+  const adjacency = new Map(nodes.map(node => [node.id, [] as number[]]));
+  edges.forEach((edge, index) => {
+    adjacency.get(edge.from.id)!.push(index);
+    adjacency.get(edge.to.id)!.push(index);
+  });
+  const rings = new Map<string, GraphNode[]>();
+  for (const node of nodes) {
+    if (!degree.get(node.id)) continue;
+    const radius = Math.hypot(node.x - CX, node.y - CY).toFixed(8);
+    const key = `${degree.get(node.id)}:${radius}`;
+    const ring = rings.get(key);
+    if (ring) ring.push(node);
+    else rings.set(key, [node]);
+  }
+  const seen = new Uint32Array(edges.length);
+  let stamp = 0, pairs = 0, visits = 0;
+  for (const ring of rings.values()) {
+    for (let pass = 0; pass < 8; pass++) {
+      let improved = false;
+      for (let i = 0; i < ring.length; i++) {
+        for (let j = i + 1; j < ring.length; j++) {
+          if (pairs >= MAX_SWAP_PAIRS || visits >= MAX_EDGE_VISITS) return;
+          const a = ring[i], b = ring[j];
+          const ax = a.x, ay = a.y, bx = b.x, by = b.y;
+          let delta = 0;
+          stamp++;
+          // Only incident edges can change. Evaluate their delta across the
+          // whole graph, including links to other degree groups and rings.
+          for (const id of [a.id, b.id]) {
+            for (const edgeIndex of adjacency.get(id)!) {
+              if (visits >= MAX_EDGE_VISITS) return;
+              if (seen[edgeIndex] === stamp) continue;
+              seen[edgeIndex] = stamp;
+              visits++;
+              const edge = edges[edgeIndex];
+              const oldLength = Math.hypot(edge.from.x - edge.to.x, edge.from.y - edge.to.y);
+              const fromX = edge.from === a ? bx : edge.from === b ? ax : edge.from.x;
+              const fromY = edge.from === a ? by : edge.from === b ? ay : edge.from.y;
+              const toX = edge.to === a ? bx : edge.to === b ? ax : edge.to.x;
+              const toY = edge.to === a ? by : edge.to === b ? ay : edge.to.y;
+              delta += Math.hypot(fromX - toX, fromY - toY) - oldLength;
+            }
+          }
+          pairs++;
+          if (delta < -1e-9) {
+            a.x = bx; a.y = by; b.x = ax; b.y = ay;
+            improved = true;
+          }
+        }
+      }
+      if (!improved) break;
+    }
+  }
+}
+
 export function arrangeGraph(pages: Page[], knownLinks: Link[], visibleLinks: Link[], mostLinksOutside = false) {
   const nodes: GraphNode[] = pages.map(page => ({ id: page.slug, page, x: CX, y: CY, diameter: 8 }));
   const byId = new Map(nodes.map(node => [node.id, node]));
@@ -98,6 +160,7 @@ export function arrangeGraph(pages: Page[], knownLinks: Link[], visibleLinks: Li
     const padding = clearance(isolated[0]);
     placeRings(isolated, Math.max(MIN_RING_RADIUS, extent + padding), padding, 0);
   }
+  shortenLinks(nodes, validLinks, degree);
   let overflow = 0;
   for (const node of nodes) {
     const margin = clearance(node) + 20;
