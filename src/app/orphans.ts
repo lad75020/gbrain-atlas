@@ -50,6 +50,7 @@ export class Orphans {
   private readonly toasts = inject(Toasts);
   readonly active = input.required<boolean>();
   readonly inspect = output<PageTarget>();
+  readonly linkVerified = output<{ from: PageTarget; to: PageTarget }>();
   private readonly socket = inject(AtlasSocket);
   private readonly destroy = inject(DestroyRef);
   private listRequest?: Subscription;
@@ -188,7 +189,7 @@ export class Orphans {
 
   private restoreResultsFocus() {
     if (this.results()?.nativeElement.contains(document.activeElement)) {
-      this.refreshButton()?.nativeElement.focus();
+      this.refreshButton()?.nativeElement.focus({ preventScroll: true });
     }
   }
 
@@ -363,6 +364,11 @@ export class Orphans {
         this.stale.set(true);
         this.useStaleRows.set(true);
         this.adding.set(false);
+        // The orphan write API resolves both endpoints in the request's source.
+        this.linkVerified.emit({
+          from: { slug: request.slug, sourceId: request.sourceId },
+          to: { slug: request.targetSlug, sourceId: request.sourceId },
+        });
         this.refresh();
         return;
       }

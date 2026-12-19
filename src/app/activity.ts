@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, DestroyRef, inject, input, OnInit, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, DestroyRef, inject, input, OnInit, output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import type { Subscription } from 'rxjs';
 import { BrainApi, type ActivityDay } from './brain-api';
@@ -15,6 +15,7 @@ export class Activity implements OnInit {
   private request?: Subscription;
   readonly typeColor = input.required<(type: string) => string>();
   readonly registerTypes = input.required<(types: string[]) => void>();
+  readonly dateSelected = output<string>();
   readonly end = signal(new Date().toISOString().slice(0, 10));
   readonly start = signal(new Date(Date.now() - 29 * 86_400_000).toISOString().slice(0, 10));
   readonly field = signal<'created' | 'updated'>('updated');
@@ -32,6 +33,13 @@ export class Activity implements OnInit {
   total(day: ActivityDay) { return day.counts.reduce((sum, row) => sum + row.count, 0); }
   dayLabel(day: ActivityDay) {
     return `${day.date}: ${this.total(day)} pages${day.counts.map(row => `; ${row.type}: ${row.count}`).join('')}`;
+  }
+
+  selectDay(index: number) {
+    const day = this.days()?.[index];
+    if (!day) return;
+    this.selected.set(index);
+    this.dateSelected.emit(day.date);
   }
 
   load() {

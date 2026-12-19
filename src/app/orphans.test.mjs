@@ -16,7 +16,7 @@ runInNewContext(ts.transpileModule(paginationSource, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText, { exports: pagination });
 
-function mountOrphans({ fetch } = {}) {
+function mountOrphans({ fetch, listeners = {} } = {}) {
   const requests = [];
   const socket = {
     call(op, query) {
@@ -39,8 +39,8 @@ function mountOrphans({ fetch } = {}) {
   const rect = (height, top) => ({ getBoundingClientRect: () => ({ height, top }) });
   const refs = [
     rect(0, 60), rect(140, 60),
-    { ...rect(0, 200), getClientRects: () => [{}], contains: element => element != null },
-    { focus: () => { document.activeElement = refs[3]; } },
+    { ...rect(0, 200), getClientRects: () => [{}], contains: element => typeof element?.row === 'number' },
+    { focus: options => { document.activeElement = refs[3]; document.focusOptions = options; } },
   ];
   let nextRef = 0;
   let renderedRows = [];
@@ -57,7 +57,7 @@ function mountOrphans({ fetch } = {}) {
         [DestroyRef, { onDestroy() {} }],
         [Toasts, { success() {}, error: (message, recovery) => recovery.set(message) }],
       ]).get(token),
-      input: { required: () => signal(true) }, output: () => ({}), effect: effect => { activate = effect; },
+      input: { required: () => signal(true) }, output: () => ({ emit() {} }), effect: effect => { activate = effect; },
       afterRenderEffect: effect => { afterRender = effect; },
       viewChild: () => { const nativeElement = refs[nextRef++]; return () => ({ nativeElement }); },
       viewChildren: () => () => renderedRows.map(nativeElement => ({ nativeElement })),
@@ -74,6 +74,9 @@ function mountOrphans({ fetch } = {}) {
     window, document, ResizeObserver, fetch, AbortSignal, crypto: { randomUUID: () => 'test-id' },
   });
   const component = new exports.Orphans();
+  for (const [name, listener] of Object.entries(listeners)) {
+    if (component[name]) component[name].emit = listener;
+  }
   activate();
   return {
     component, requests, document, window, refreshButton: refs[3],
@@ -220,6 +223,7 @@ test('verified linking can remove the last result and returns picker focus to re
   document.activeElement = { row: 2 };
   await component.addLink();
   assert.equal(document.activeElement, refreshButton);
+  assert.equal(document.focusOptions.preventScroll, true);
   assert.equal(component.editor(), null);
   requests[1].subscriber.next(complete(pages.slice(0, 2)));
   render([80, 80]);
@@ -405,4 +409,159 @@ test('the selected type and slug stay locked during submission and a lost-reply 
   assert.equal(component.query(), target.slug);
   assert.equal(writes[0].linkType, 'mentions');
   assert.deepEqual(writes[1], { ...writes[0], checkOnly: true });
+});
+
+const appTemplate = readFileSync(new URL('./app.html', import.meta.url), 'utf8');
+const appSource = readFileSync(new URL('./app.ts', import.meta.url), 'utf8');
+const appExports = {};
+runInNewContext(ts.transpileModule(appSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, experimentalDecorators: true },
+}).outputText, {
+  exports: appExports,
+  require: () => ({ Component: () => component => component, ChangeDetectionStrategy }),
+});
+
+function mountLinkInspector(fetch) {
+  const reads = [];
+  const app = Object.assign(Object.create(appExports.App.prototype), {
+    api: {
+      connections(target, options) {
+        const stream = new rxjs.Subject();
+        reads.push({ target, options, stream });
+        return stream;
+      },
+    },
+    selected: signal(null),
+    detail: signal(null),
+    detailLoading: signal(false),
+    connectionMode: signal('connected'),
+    connectionDepth: signal('2'),
+    connectionDirection: signal('both'),
+    connectionFilter: signal('exact'),
+    connectionType: signal('relates_to'),
+    connectionBusy: signal(false),
+    connectionReplacing: signal(false),
+    connectionError: signal(''),
+    connectionIndex: signal(0),
+    connections: signal(null),
+    history: signal({ entries: [], cursor: -1 }),
+  });
+  const listeners = {};
+  const tag = appTemplate.match(/<app-orphans\b([\s\S]*?)\/>/)?.[1] ?? '';
+  for (const [, event, method] of tag.matchAll(/\((\w+)\)="(\w+)\(\$event\)"/g)) {
+    listeners[event] = value => app[method](value);
+  }
+  const { component, requests, document } = mountOrphans({ fetch, listeners });
+  const from = page('notes/from');
+  const to = page('projects/target');
+  requests[0].subscriber.next(complete([from]));
+  component.openEditor(from);
+  component.selected.set(to);
+  function display(row, direction) {
+    const target = { slug: row.slug, sourceId: row.source_id };
+    app.selected.set(target.slug);
+    app.detail.set({ page: target });
+    app.history.set({ entries: [...app.history().entries, target], cursor: app.history().cursor + 1 });
+    app.connectionDirection.set(direction);
+    app.reloadConnections();
+    return target;
+  }
+  return { app, component, reads, from, to, display, document };
+}
+
+const linkResponse = (state, ok = state === 'linked') => ({
+  ok, json: async () => ({ state }),
+});
+
+for (const [endpoint, direction] of [['from', 'outgoing'], ['to', 'incoming']]) {
+  test(`verified link refreshes the ${endpoint} inspector's ${direction} Connections with its current filters`, async () => {
+    const response = Promise.withResolvers();
+    const inspector = mountLinkInspector(() => response.promise);
+    const { app, component, display, reads } = inspector;
+    const target = display(inspector[endpoint], direction);
+    const detail = app.detail(), history = app.history();
+    const previous = [{ slug: 'existing result' }];
+    reads[0].stream.next(previous);
+    const add = component.addLink();
+    assert.equal(reads.length, 1);
+    response.resolve(linkResponse('linked'));
+    await add;
+
+    assert.equal(reads.length, 2);
+    assert.deepEqual(reads[1].target, target);
+    assert.deepEqual({ ...reads[1].options }, { mode: 'connected', direction, depth: '2', linkType: 'relates_to' });
+    assert.deepEqual(Array.from(app.connections()), previous);
+    reads[0].stream.next([{ slug: 'late result' }]);
+    const peer = inspector[endpoint === 'from' ? 'to' : 'from'];
+    reads[1].stream.next([{ slug: peer.slug, source_id: peer.source_id, via: direction }]);
+    reads[1].stream.complete();
+    assert.deepEqual(Array.from(app.connections()), [{ slug: peer.slug, source_id: peer.source_id, via: direction }]);
+    assert.equal(app.selected(), target.slug);
+    assert.equal(app.detail(), detail);
+    assert.equal(app.history(), history);
+  });
+}
+
+for (const destination of ['same source endpoint', 'same slug different source', 'unrelated', 'loading']) {
+  test(`delayed link confirmation respects navigation to ${destination}`, async () => {
+    const response = Promise.withResolvers();
+    const { app, component, display, from, to, reads, document } = mountLinkInspector(() => response.promise);
+    display(from, 'both');
+    const add = component.addLink();
+    const row = destination === 'same source endpoint' ? to :
+      destination === 'same slug different source' ? { ...to, source_id: 'research' } : page('notes/unrelated');
+    if (destination === 'loading') app.detailLoading.set(true);
+    else display(row, 'incoming');
+    const focusedControl = {};
+    document.activeElement = focusedControl;
+    const detail = app.detail(), history = app.history();
+    const previousReads = reads.length;
+    response.resolve(linkResponse('linked'));
+    await add;
+
+    assert.equal(reads.length, previousReads + (destination === 'same source endpoint' ? 1 : 0));
+    assert.equal(app.detail(), detail);
+    assert.equal(app.history(), history);
+    assert.equal(document.activeElement, focusedControl);
+  });
+}
+
+test('failed and unverified writes leave Connections alone until a check confirms the link', async () => {
+  const outcomes = [
+    linkResponse('linked', false), linkResponse('unverified'),
+    linkResponse('unverified'), linkResponse('linked'),
+  ];
+  const writes = [];
+  const { app, component, display, to, reads } = mountLinkInspector((_url, { body }) => {
+    writes.push(JSON.parse(body));
+    return Promise.resolve(outcomes.shift());
+  });
+  display(to, 'incoming');
+  const initial = [{ slug: 'existing' }];
+  reads[0].stream.next(initial);
+  reads[0].stream.complete();
+  await component.addLink();
+  await component.addLink();
+  await component.addLink(true);
+  assert.equal(reads.length, 1);
+  assert.deepEqual(Array.from(app.connections()), initial);
+  await component.addLink(true);
+  assert.deepEqual(writes.slice(2), [2, 3].map(() => ({ ...writes[1], checkOnly: true })));
+  assert.equal(reads.length, 2);
+});
+
+test('navigating after confirmation cancels the replacement stream', async () => {
+  const { app, component, display, to, reads } = mountLinkInspector(async () => linkResponse('linked'));
+  display(to, 'incoming');
+  reads[0].stream.next([{ slug: 'existing result' }]);
+  await component.addLink();
+
+  const other = display(page('notes/unrelated'), 'both');
+  reads[1].stream.next([{ slug: 'obsolete result' }]);
+  reads[1].stream.error(new Error('Late failure'));
+  reads[2].stream.next([{ slug: 'current result' }]);
+  reads[2].stream.complete();
+  assert.equal(app.detail().page, other);
+  assert.deepEqual(Array.from(app.connections()), [{ slug: 'current result' }]);
+  assert.equal(app.connectionError(), '');
 });

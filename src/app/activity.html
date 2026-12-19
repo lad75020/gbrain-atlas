@@ -24,7 +24,7 @@
           @for (day of rows; track day.date; let i = $index) {
             <div class="day">
               <button type="button" class="bar" [attr.aria-label]="dayLabel(day)" [title]="dayLabel(day)"
-                [attr.aria-pressed]="selected() === i" (click)="selected.set(i)">
+                [attr.aria-pressed]="selected() === i" (click)="selectDay(i)">
                 @for (part of day.counts; track part.type) {
                   <span aria-hidden="true" [style.background]="typeColor()(part.type)" [style.height.%]="100 * part.count / peak()"></span>
                 }

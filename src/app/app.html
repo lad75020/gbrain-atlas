@@ -65,10 +65,12 @@
         <section role="tabpanel" [id]="'panel-' + tab.id" [attr.aria-labelledby]="'tab-' + tab.id"
           [hidden]="activeTab() !== tab.id" tabindex="0">
           @if (tab.id === 'orphans') {
-            <div class="atlas-panel"><app-orphans [active]="activeTab() === 'orphans'" (inspect)="select($event.slug, $event.sourceId, true)" /></div>
+            <div class="atlas-panel"><app-orphans [active]="activeTab() === 'orphans'" (inspect)="select($event.slug, $event.sourceId, true)"
+              (linkVerified)="orphanLinkVerified($event)" /></div>
           } @else if (activeTab() === tab.id) {
             @switch (tab.id) {
-              @case ('activity') { <atlas-activity [typeColor]="typeColor" [registerTypes]="registerActivityTypes" /> }
+              @case ('activity') { <atlas-activity [typeColor]="typeColor" [registerTypes]="registerActivityTypes"
+                (dateSelected)="showActivityDate($event)" /> }
               @case ('exact') { <ng-container [ngTemplateOutlet]="graphPanel" /> }
               @case ('galaxy') { <ng-container [ngTemplateOutlet]="graphPanel" /> }
               @case ('ranked') {
@@ -412,7 +414,7 @@
                   [title]="node.removal && localConnectionWrites ? 'Remove connection' :
                     (!node.type || !node.source ? 'GBrain requires both a link type and provenance for exact removal' :
                       'Exact removal unavailable for this connection')"
-                  [disabled]="!node.removal || !localConnectionWrites || connectionRemoving() || deleting() || editBusy() || draft() !== null"
+                  [disabled]="!node.removal || !localConnectionWrites || connectionReplacing() || connectionRemoving() || deleting() || editBusy() || draft() !== null"
                   (click)="confirmConnectionRemoval(node, connectionDeleteDialog)">
                   <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
                     <path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5" />

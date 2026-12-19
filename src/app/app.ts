@@ -79,6 +79,7 @@ export class App implements OnInit {
   readonly connections = signal<ConnectionNode[] | null>(null);
   readonly connectionIndex = signal(0);
   readonly connectionBusy = signal(false);
+  readonly connectionReplacing = signal(false);
   readonly connectionError = signal('');
   readonly connectionRemovalTarget = signal<ConnectionNode | null>(null);
   readonly connectionRemoving = signal(false);
@@ -86,7 +87,7 @@ export class App implements OnInit {
   readonly connectionRemovalLabel = connectionRemovalLabel;
   readonly canRemoveConnection = computed(() => {
     const node = this.connectionRemovalTarget();
-    return this.localConnectionWrites && !!node?.removal && !this.connectionRemoving() &&
+    return this.localConnectionWrites && !!node?.removal && !this.connectionReplacing() && !this.connectionRemoving() &&
       !this.detailLoading() && !this.editBusy() && this.draft() === null && !this.deleting() &&
       this.connections()?.[this.connectionIndex()] === node;
   });
@@ -323,6 +324,23 @@ export class App implements OnInit {
 
   clearDates() {
     this.startDate.set(''); this.endDate.set(''); this.clearSelection(); this.load();
+  }
+
+  showActivityDate(date: string) {
+    this.startDate.set(date);
+    this.endDate.set(date);
+    this.dateField.set('created');
+    this.graphView.set('exact');
+    this.activeTab.set('exact');
+    this.focusedTab.set('exact');
+    this.scale.set(1);
+    this.clearSelection();
+    this.load();
+    afterNextRender(() => {
+      const tab = document.querySelector<HTMLElement>('#tab-exact');
+      tab?.focus({ preventScroll: true });
+      tab?.scrollIntoView({ block: 'start' });
+    }, { injector: this.injector });
   }
 
   private trashSelection?: TrashItem;
@@ -719,6 +737,7 @@ export class App implements OnInit {
   private clearConnections() {
     this.connectionRequest?.unsubscribe();
     this.connectionBusy.set(false);
+    this.connectionReplacing.set(false);
     this.connections.set(null);
     this.connectionError.set('');
     this.connectionIndex.set(0);
@@ -764,21 +783,55 @@ export class App implements OnInit {
     }
   }
 
-  reloadConnections() {
+  orphanLinkVerified({ from, to }: { from: PageTarget; to: PageTarget }) {
     const detail = this.detail();
-    this.clearConnections();
+    if (!detail || detail.deletedAt || this.detailLoading()) return;
+    const { slug, sourceId } = detail.page;
+    if ([from, to].some(endpoint => endpoint.slug === slug && endpoint.sourceId === sourceId)) {
+      this.reloadConnections(true);
+    }
+  }
+
+  reloadConnections(keepVisible = false) {
+    const detail = this.detail();
     if (!detail || detail.deletedAt || this.detailLoading() ||
-        (this.connectionFilter() === 'exact' && !this.connectionType().trim())) return;
+        (this.connectionFilter() === 'exact' && !this.connectionType().trim())) {
+      this.clearConnections();
+      return;
+    }
+    if (keepVisible && this.connections()?.length) {
+      // Keep the inspector from collapsing while the replacement stream starts.
+      this.connectionRequest?.unsubscribe();
+      this.connectionError.set('');
+      this.connectionReplacing.set(true);
+    } else {
+      this.clearConnections();
+    }
     const mode = this.connectionMode();
     const options: Record<string, string> = { mode, direction: this.connectionDirection() };
     if (mode === 'connected') options['depth'] = this.connectionDepth().trim() || '1';
     if (this.connectionFilter() === 'untyped') options['linkType'] = '';
     if (this.connectionFilter() === 'exact') options['linkType'] = this.connectionType().trim();
     this.connectionBusy.set(true);
+    const discardPrevious = () => {
+      if (!this.connectionReplacing()) return;
+      this.connections.set(null);
+      this.connectionIndex.set(0);
+      this.connectionReplacing.set(false);
+    };
     this.connectionRequest = this.api.connections(detail.page, options).subscribe({
-      next: nodes => { if (nodes.length) this.connections.update(current => [...(current ?? []), ...nodes]); },
-      complete: () => { this.connections.update(current => current ?? []); this.connectionBusy.set(false); },
+      next: nodes => {
+        if (!nodes.length) return;
+        discardPrevious();
+        this.connections.update(current => [...(current ?? []), ...nodes]);
+      },
+      complete: () => {
+        discardPrevious();
+        this.connections.update(current => current ?? []);
+        this.connectionBusy.set(false);
+      },
       error: response => {
+        discardPrevious();
         const message = response.message ?? 'Connections could not be loaded.';
         this.connectionError.set(this.connections()?.length ? `${message} The results below are incomplete.` : message);
         this.connectionBusy.set(false);
